@@ -281,5 +281,31 @@
     (should-not (string-match-p "test\\.el:1" rendered1))
     (should (string-match-p "test\\.el\n" rendered2))))
 
+(ert-deftest test-logx-view-popup-lifecycle-and-interaction ()
+  "Verify logx-view-popup displays at bottom without focus and keeps on interaction."
+  (save-window-excursion
+    (let ((origin (selected-window))
+          (logx-view-popup-seconds 60)
+          (logx--ring (make-ring 10))
+          (buf-name "*test-logx-popup*"))
+      (logx--ring-push '(:seq 1 :lvl info :cat "popup" :msg "Popup log line"))
+      (unwind-protect
+          (let* ((buf (logx-view-popup buf-name))
+                 (popup (get-buffer-window buf)))
+            (should (window-live-p popup))
+            (should (eq (selected-window) origin))
+            (should (eq (window-parameter popup 'window-side) 'bottom))
+            (should (timerp (window-parameter popup 'logx-view-timer)))
+            ;; Scrolling keeps popup open by canceling dismissal timer
+            (with-current-buffer buf
+              (let ((this-command 'scroll-up-command))
+                (logx-view--keep-scrolled-popup popup (point-min))))
+            (should-not (window-parameter popup 'logx-view-timer))
+            ;; Dismiss closes non-selected popup window
+            (logx-view--dismiss-popup popup buf)
+            (should-not (get-buffer-window buf)))
+        (when-let* ((buf (get-buffer buf-name)))
+          (kill-buffer buf))))))
+
 (provide 'test-logx-view)
 ;;; test-logx-view.el ends here

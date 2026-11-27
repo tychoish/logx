@@ -109,6 +109,12 @@
   :type 'integer
   :group 'logx-view)
 
+(defcustom logx-view-popup-seconds 5
+  "Seconds before an unattended `logx-view-popup' window disappears.
+Selecting or scrolling the log popup keeps it open."
+  :type 'number
+  :group 'logx-view)
+
 (defcustom logx-view-schema-mappings
   '((:ts  . ("ts" "time" "timestamp" "@timestamp"))
     (:lvl . ("level" "lvl" "severity" "log_level"))
@@ -538,10 +544,8 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
     (setq logx-view--flush-timer
           (run-with-timer logx-view-render-interval nil #'logx-view--flush-active-viewers))))
 
-;;;###autoload
-(defun logx-show-logs (&optional buffer-name)
-  "Display master structured logs viewer buffer, or BUFFER-NAME if specified."
-  (interactive)
+(defun logx-view--prepare-buffer (&optional buffer-name)
+  "Create or prepare the live `logx-view-mode' buffer named BUFFER-NAME."
   (let* ((name (or buffer-name "*logs*"))
          (buf (get-buffer-create name)))
     (with-current-buffer buf
@@ -550,11 +554,65 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
         (setq-local jsonl-view-follow-mode t)
         (let ((inhibit-read-only t))
           (erase-buffer)
-          (dolist (ev (logx--ring-to-list))
-            (insert (logx-view-render-record ev))))
+          (seq-do (lambda (ev)
+                    (insert (logx-view-render-record ev)))
+                  (logx--ring-to-list)))
         (goto-char (point-max))))
     (logx-view-register-viewer buf)
-    (pop-to-buffer buf)))
+    buf))
+
+(defun logx-view--keep-popup (&optional window)
+  "Cancel dismissal when the user interacts with the log popup in WINDOW."
+  (let ((window (or window (selected-window))))
+    (when-let* (((eq (window-buffer window) (current-buffer)))
+                (timer (window-parameter window 'logx-view-timer)))
+      (cancel-timer timer)
+      (set-window-parameter window 'logx-view-timer nil))))
+
+(defun logx-view--keep-scrolled-popup (window _start)
+  "Keep WINDOW open when the user scrolls an unattended log popup."
+  (when (memq this-command '(mwheel-scroll mwheel-scroll-up mwheel-scroll-down
+                            scroll-up-command scroll-down-command
+                            scroll-up scroll-down pixel-scroll-precision))
+    (logx-view--keep-popup window)))
+
+(defun logx-view--dismiss-popup (window buffer)
+  "Dismiss WINDOW if it still shows BUFFER and has not been selected."
+  (when (window-live-p window)
+    (when-let* ((timer (window-parameter window 'logx-view-timer)))
+      (cancel-timer timer))
+    (set-window-parameter window 'logx-view-timer nil)
+    (when (and (eq (window-buffer window) buffer)
+               (not (eq window (selected-window))))
+      (quit-window nil window))))
+
+;;;###autoload
+(defun logx-view-popup (&optional buffer-name)
+  "Pop up the live `logx-view' buffer at the bottom of the frame.
+The popup disappears after `logx-view-popup-seconds' unless selected or scrolled."
+  (interactive)
+  (let* ((buf (logx-view--prepare-buffer buffer-name))
+         (window (display-buffer
+                  buf '((display-buffer-in-side-window)
+                        (side . bottom)
+                        (slot . 0)
+                        (window-height . 0.25)
+                        (inhibit-switch-frame . t)))))
+    (when (window-live-p window)
+      (set-window-point window (with-current-buffer buf (point-max)))
+      (when-let* ((timer (window-parameter window 'logx-view-timer)))
+        (cancel-timer timer))
+      (set-window-parameter
+       window 'logx-view-timer
+       (run-at-time logx-view-popup-seconds nil
+                    #'logx-view--dismiss-popup window buf)))
+    buf))
+
+;;;###autoload
+(defun logx-show-logs (&optional buffer-name)
+  "Display master structured logs viewer buffer, or BUFFER-NAME if specified."
+  (interactive)
+  (pop-to-buffer (logx-view--prepare-buffer buffer-name)))
 
 ;;;###autoload
 (defun logx-fork-filtered-buffer (name filter-pred)
@@ -627,7 +685,9 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
   :group 'logx-view
   (setq-local jsonl-view-formatter-function #'logx-view-render-record)
   (setq-local revert-buffer-function #'logx-view-refresh)
-  (add-hook 'kill-buffer-hook #'logx-view--on-kill-buffer nil t))
+  (add-hook 'kill-buffer-hook #'logx-view--on-kill-buffer nil t)
+  (add-hook 'post-command-hook #'logx-view--keep-popup nil t)
+  (add-hook 'window-scroll-functions #'logx-view--keep-scrolled-popup nil t))
 
 (provide 'logx-view)
 ;;; logx-view.el ends here
