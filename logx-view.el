@@ -589,7 +589,8 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
 ;;;###autoload
 (defun logx-view-popup (&optional buffer-name)
   "Pop up the live `logx-view' buffer at the bottom of the frame.
-The popup disappears after `logx-view-popup-seconds' unless selected or scrolled."
+Uses BUFFER-NAME when specified.  The popup disappears after
+`logx-view-popup-seconds' unless selected or scrolled."
   (interactive)
   (let* ((buf (logx-view--prepare-buffer buffer-name))
          (window (display-buffer
