@@ -636,7 +636,16 @@
   ;; 2. Normal expansion: contains float-time measurement
   (let ((logx-compile-time-level nil))
     (let ((expanded (macroexpand '(logx-time (:level :info :msg "test") (do-work)))))
-      (should (string-match-p "float-time" (format "%S" expanded))))))
+      (should (string-match-p "float-time" (format "%S" expanded)))))
+
+  ;; 3. :compile-only t compiles out by default, emits when debug is enabled
+  (let ((logx-compile-time-level nil))
+    (let ((expanded (macroexpand '(logx-time (:level :debug :compile-only t :msg "init") (do-work)))))
+      (should (equal expanded '(progn (do-work))))))
+  (let ((logx-compile-time-level 'debug))
+    (let ((expanded (macroexpand '(logx-time (:level :debug :compile-only t :msg "init") (do-work)))))
+      (should (string-match-p "logx--emit-event" (format "%S" expanded)))
+      (should-not (string-match-p ":compile-only" (format "%S" expanded))))))
 
 (ert-deftest test-logx-time-runtime-level-gating ()
   "Verify runtime level gating suppresses event emission without affecting return value."

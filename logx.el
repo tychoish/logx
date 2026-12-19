@@ -957,6 +957,7 @@ Returns a plist:
           (level nil)
           (threshold nil)
           (src nil)
+          (compile-only nil)
           (rest nil))
       (while args
         (let ((key (car args)))
@@ -976,6 +977,9 @@ Returns a plist:
            ((memq key '(:src :source :caller))
             (setq src (cadr args)
                   args (cddr args)))
+           ((eq key :compile-only)
+            (setq compile-only (cadr args)
+                  args (cddr args)))
            ((keywordp key)
             (push key rest)
             (push (cadr args) rest)
@@ -988,6 +992,7 @@ Returns a plist:
             :level (or level :info)
             :threshold (or threshold 0.0)
             :src src
+            :compile-only compile-only
             :data (nreverse rest))))
    ;; 5. Fallback expression
    (t
@@ -1002,6 +1007,9 @@ Returns a plist:
          (thresh-form (plist-get parsed :threshold))
          (src-form (plist-get parsed :src))
          (data-forms (plist-get parsed :data))
+         (compile-only (plist-get parsed :compile-only))
+         (logx-compile-time-level
+          (or logx-compile-time-level (and compile-only 'notice)))
          (src (logx--capture-call-site macro-sym))
          (canonical-lvl (logx--canonical-level lvl-form)))
     (if (and canonical-lvl (logx--zero-cost-p canonical-lvl cat-form))
