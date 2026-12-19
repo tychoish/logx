@@ -873,10 +873,19 @@ Uses BUFFER-NAME when specified.  The popup disappears after
     buf))
 
 ;;;###autoload
-(defun logx-show-logs (&optional buffer-name)
-  "Display master structured logs viewer buffer, or BUFFER-NAME if specified."
-  (interactive)
-  (pop-to-buffer (logx-view--prepare-buffer buffer-name)))
+(cl-defun logx-show-logs (&key buffer-name buffer sole-window)
+  "Display master structured logs viewer buffer.
+BUFFER-NAME (or BUFFER) selects the target buffer (default \"*logs*\").
+When SOLE-WINDOW is non-nil (interactively with a prefix arg), switch to
+the log buffer in the current window and delete other windows."
+  (interactive (list :sole-window current-prefix-arg))
+  (let ((buf (logx-view--prepare-buffer (or buffer-name buffer))))
+    (if sole-window
+        (progn
+          (switch-to-buffer buf)
+          (delete-other-windows))
+      (pop-to-buffer buf))
+    buf))
 
 ;;;###autoload
 (defun logx-fork-filtered-buffer (name filter-pred)

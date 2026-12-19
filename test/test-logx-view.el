@@ -412,5 +412,32 @@
           (setq queue (append node queue))))))
     (should (= (length keys) (length (delete-dups (copy-sequence keys)))))))
 
+(ert-deftest test-logx-view-show-logs-keyword-args ()
+  "Verify `logx-show-logs' accepts :buffer-name, :buffer, and :sole-window."
+  (save-window-excursion
+    (let ((buf-name "*test-logx-show-kw*")
+          (other-buf (generate-new-buffer "*test-logx-other*")))
+      (unwind-protect
+          (progn
+            (switch-to-buffer other-buf)
+            (split-window-below)
+            (should (= (count-windows) 2))
+            ;; :sole-window t displays in current window and removes splits
+            (let ((buf (logx-show-logs :buffer-name buf-name :sole-window t)))
+              (should (eq buf (get-buffer buf-name)))
+              (should (eq (window-buffer (selected-window)) buf))
+              (should (= (count-windows) 1)))
+            ;; Interactive prefix arg sets :sole-window
+            (switch-to-buffer other-buf)
+            (split-window-below)
+            (should (= (count-windows) 2))
+            (let ((current-prefix-arg '(4)))
+              (let ((buf (call-interactively #'logx-show-logs)))
+                (should (eq (window-buffer (selected-window)) buf))
+                (should (= (count-windows) 1)))))
+        (when-let* ((b (get-buffer buf-name))) (kill-buffer b))
+        (when-let* ((b (get-buffer "*logs*"))) (kill-buffer b))
+        (when (buffer-live-p other-buf) (kill-buffer other-buf))))))
+
 (provide 'test-logx-view)
 ;;; test-logx-view.el ends here
