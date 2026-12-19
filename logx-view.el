@@ -23,6 +23,8 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'map)
+(require 'json)
+(require 'transient)
 (require 'jsonl-view)
 (require 'logx)
 
@@ -115,8 +117,16 @@ Selecting or scrolling the log popup keeps it open."
   :type 'number
   :group 'logx-view)
 
+(defcustom logx-view-default-format 'structured
+  "Default line rendering format for `logx-view-mode' buffers."
+  :type '(choice (const :tag "Structured columns" structured)
+                 (const :tag "Colorized JSONL" jsonl)
+                 (const :tag "Pretty JSON (multi-line)" pretty-json)
+                 (const :tag "Compact single-line" compact))
+  :group 'logx-view)
+
 (defcustom logx-view-schema-mappings
-  '((:ts  . ("ts" "time" "timestamp" "@timestamp"))
+  '((:ts . ("ts" "time" "timestamp" "@timestamp"))
     (:lvl . ("level" "lvl" "severity" "log_level"))
     (:cat . ("cat" "category" "logger" "subsystem" "component"))
     (:msg . ("msg" "message" "event" "summary"))
@@ -132,11 +142,23 @@ Selecting or scrolling the log popup keeps it open."
 (defvar-local logx-view-timestamp-mode :time
   "Current timestamp display mode (:time, :delta, or :iso).")
 
+(defvar-local logx-view-display-format 'structured
+  "Current line format: `structured', `jsonl', `pretty-json', or `compact'.")
+
+(defvar-local logx-view-show-data t
+  "When non-nil, render structured `:data' attributes in `structured' view.")
+
+(defvar-local logx-view-show-source t
+  "When non-nil, render source hyperlink badges in `structured'/`compact' views.")
+
 (defvar-local logx-view-min-level nil
   "Active minimum severity filter symbol, or nil if unfiltered.")
 
 (defvar-local logx-view-category-filter nil
   "Active category filter regex string, or nil if unfiltered.")
+
+(defvar-local logx-view--stats-cache nil
+  "Cached record counts keyed by tick and active filters.")
 
 ;;; ----------------------------------------------------------------------------
 ;;; Schema Projection & Formatting
@@ -288,12 +310,78 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
               (message "Source file path not available."))))
       (message "No source call-site metadata for record at point."))))
 
-;;;###autoload
-(defun logx-view-render-record (raw-record &optional prev-rec)
-  "Render RAW-RECORD plist into formatted log string with semantic text properties."
-  (let* ((proj (logx-view-project-record raw-record))
-         (prev-ts (and prev-rec (plist-get (logx-view-project-record prev-rec) :ts)))
-         (ts-val (plist-get proj :ts))
+(defun logx-view--token-face (key-name value-str lvl)
+  "Return semantic face for JSON VALUE-STR under KEY-NAME at severity LVL."
+  (let ((k (and key-name (downcase key-name))))
+    (cond
+     ((member k (alist-get :lvl logx-view-schema-mappings))
+      (logx-view--level-face lvl))
+     ((member k (alist-get :cat logx-view-schema-mappings))
+      'logx-view-category)
+     ((member k (alist-get :ts logx-view-schema-mappings))
+      'logx-view-timestamp)
+     ((string= value-str "\"null\"")
+      'shadow)
+     (t 'font-lock-string-face))))
+
+(defun logx-view--colorize-json-buffer (lvl)
+  "Apply syntax-highlighting faces to JSON text in current buffer for LVL."
+  (let ((last-key nil))
+    (goto-char (point-min))
+    (while (< (point) (point-max))
+      (cond
+       ((looking-at "[ \t\n\r]+")
+        (goto-char (match-end 0)))
+       ((looking-at "[{}:,\\[\\]]")
+        (let ((ch (char-after)))
+          (put-text-property (point) (1+ (point)) 'face 'shadow)
+          (unless (eq ch ?:)
+            (setq last-key nil)))
+        (forward-char 1))
+       ((looking-at "\"\\(?:\\\\.\\|[^\"\\\\]\\)*\"")
+        (let ((beg (match-beginning 0))
+              (end (match-end 0))
+              (tok (match-string 0)))
+          (goto-char end)
+          (if (looking-at "[ \t\n\r]*:")
+              (progn
+                (put-text-property beg end 'face 'logx-view-key)
+                (setq last-key (substring tok 1 -1)))
+            (put-text-property beg end 'face (logx-view--token-face last-key tok lvl))
+            (setq last-key nil))))
+       ((looking-at "\\(?:true\\|false\\|null\\|-?[0-9]+\\(?:\\.[0-9]+\\)?\\(?:[eE][+-]?[0-9]+\\)?\\)")
+        (let ((beg (match-beginning 0))
+              (end (match-end 0))
+              (lit (match-string 0)))
+          (put-text-property beg end 'face
+                             (if (string= lit "null") 'shadow 'font-lock-constant-face))
+          (setq last-key nil)
+          (goto-char end)))
+       (t
+        (forward-char 1))))))
+
+(defun logx-view--render-json (raw-record lvl pretty)
+  "Insert RAW-RECORD serialized as colorized JSON (pretty if PRETTY) for LVL."
+  (let ((serialized (condition-case nil
+                        (json-serialize (logx--sanitize-value raw-record))
+                      (error (format "%S" raw-record)))))
+    (insert serialized)
+    (when pretty
+      (json-pretty-print (point-min) (point-max)))
+    (logx-view--colorize-json-buffer lvl)
+    (goto-char (point-max))
+    (unless (bolp)
+      (insert "\n"))
+    (when pretty
+      (save-excursion
+        (goto-char (point-min))
+        (forward-line 1)
+        (when (< (point) (point-max))
+          (put-text-property (point) (point-max) 'logx-continuation t))))))
+
+(defun logx-view--insert-structured (proj prev-ts compact)
+  "Insert PROJ into current buffer using PREV-TS in structured or COMPACT form."
+  (let* ((ts-val (plist-get proj :ts))
          (lvl (plist-get proj :lvl))
          (cat (plist-get proj :cat))
          (msg (plist-get proj :msg))
@@ -301,16 +389,11 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
          (data (plist-get proj :data))
          (ts-str (logx-view--format-timestamp ts-val logx-view-timestamp-mode prev-ts))
          (lvl-str (format "%-8s" (upcase (symbol-name lvl)))))
-    (with-temp-buffer
-      ;; Timestamp
-      (insert (propertize ts-str 'face 'logx-view-timestamp) " ")
-      ;; Level badge
-      (insert (propertize (format "[%s]" lvl-str) 'face (logx-view--level-face lvl)) " ")
-      ;; Category
-      (insert (propertize (format "%s:" cat) 'face 'logx-view-category) " ")
-      ;; Message
-      (insert (format "%s" msg))
-      ;; Data key-values with disclosure
+    (insert (propertize ts-str 'face 'logx-view-timestamp 'logx-ts-span t) " ")
+    (insert (propertize (format "[%s]" lvl-str) 'face (logx-view--level-face lvl)) " ")
+    (insert (propertize (format "%s:" cat) 'face 'logx-view-category) " ")
+    (insert (format "%s" msg))
+    (when (and logx-view-show-data (not compact))
       (let ((tail data))
         (while tail
           (let* ((k (car tail))
@@ -340,37 +423,195 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
                                             'help-echo "mouse-1, RET: expand full text"
                                             'follow-link t))
                     (insert (propertize v-str 'face (if (numberp v) 'font-lock-constant-face 'font-lock-string-face))))))))
-          (setq tail (cddr tail))))
-      ;; Source hyperlink
-      (when src
-        (let* ((file (or (plist-get src :file)
-                         (and (plist-get src :path) (file-name-nondirectory (plist-get src :path)))))
-               (line (plist-get src :line))
-               (fn (plist-get src :fn))
-               (label (cond
-                       ((and file line (numberp line) (> line 0)) (format "%s:%s" file line))
-                       ((and file fn) (format "%s:%s" file fn))
-                       (file file)
-                       (fn (format "%s" fn))
-                       (t "[src]"))))
-          (insert "   ")
-          (insert-text-button label
-                              'action #'logx-view--source-jump-action
-                              'logx-source src
-                              'face 'logx-view-source-link
-                              'help-echo "mouse-1, RET: visit source"
-                              'follow-link t)))
-      (insert "\n")
-      (propertize (buffer-string)
-                  'jsonl-record raw-record
-                  'logx-ts ts-val
-                  'logx-lvl lvl
-                  'logx-cat cat
-                  'logx-source src))))
+          (setq tail (cddr tail)))))
+    (when (and logx-view-show-source src)
+      (let* ((file (or (plist-get src :file)
+                       (and (plist-get src :path) (file-name-nondirectory (plist-get src :path)))))
+             (line (plist-get src :line))
+             (fn (plist-get src :fn))
+             (label (cond
+                     ((and file line (numberp line) (> line 0)) (format "%s:%s" file line))
+                     ((and file fn) (format "%s:%s" file fn))
+                     (file file)
+                     (fn (format "%s" fn))
+                     (t "[src]"))))
+        (insert "   ")
+        (insert-text-button label
+                            'action #'logx-view--source-jump-action
+                            'logx-source src
+                            'face 'logx-view-source-link
+                            'help-echo "mouse-1, RET: visit source"
+                            'follow-link t)))
+    (insert "\n")))
+
+;;;###autoload
+(defun logx-view-render-record (raw-record &optional prev-rec)
+  "Render RAW-RECORD plist into formatted log string with semantic text properties."
+  (let* ((proj (logx-view-project-record raw-record))
+         (prev-ts (and prev-rec (plist-get (logx-view-project-record prev-rec) :ts)))
+         (ts-val (plist-get proj :ts))
+         (lvl (plist-get proj :lvl))
+         (cat (plist-get proj :cat))
+         (src (plist-get proj :src))
+         (fmt logx-view-display-format)
+         (show-data logx-view-show-data)
+         (show-src logx-view-show-source)
+         (ts-mode logx-view-timestamp-mode))
+    (with-temp-buffer
+      (setq-local logx-view-display-format fmt)
+      (setq-local logx-view-show-data show-data)
+      (setq-local logx-view-show-source show-src)
+      (setq-local logx-view-timestamp-mode ts-mode)
+      (pcase fmt
+        ('jsonl (logx-view--render-json raw-record lvl nil))
+        ('pretty-json (logx-view--render-json raw-record lvl t))
+        ('compact (logx-view--insert-structured proj prev-ts t))
+        (_ (logx-view--insert-structured proj prev-ts nil)))
+      (let ((str (buffer-string)))
+        (add-text-properties 0 (length str)
+                             (list 'jsonl-record raw-record
+                                   'logx-ts ts-val
+                                   'logx-lvl lvl
+                                   'logx-cat cat
+                                   'logx-source src)
+                             str)
+        str))))
 
 ;;; ----------------------------------------------------------------------------
-;;; Timestamp Cycling & Filtering
+;;; Timestamp Cycling, Formats, Filtering & Mode-Line Commentary
 ;;; ----------------------------------------------------------------------------
+
+(defun logx-view--collect-records ()
+  "Return ordered list of distinct `jsonl-record' plists in current buffer."
+  (let (records)
+    (save-excursion
+      (goto-char (point-min))
+      (while (not (eobp))
+        (let ((pos (point)))
+          (unless (or (get-text-property pos 'jsonl-expansion)
+                      (get-text-property pos 'logx-continuation))
+            (when-let* ((rec (get-text-property pos 'jsonl-record)))
+              (push rec records))))
+        (forward-line 1)))
+    (nreverse records)))
+
+(defun logx-view--rerender-buffer ()
+  "Re-render all records in current buffer using active formatting settings."
+  (let ((inhibit-read-only t)
+        (records (logx-view--collect-records))
+        (at-end (eobp))
+        (prev-rec nil))
+    (setq logx-view--stats-cache nil)
+    (erase-buffer)
+    (seq-do (lambda (rec)
+              (insert (logx-view-render-record rec prev-rec))
+              (setq prev-rec rec))
+            records)
+    (logx-view--apply-filters)
+    (cond
+     ((or jsonl-view-follow-mode at-end) (goto-char (point-max)))
+     (t (goto-char (point-min))))
+    (force-mode-line-update)))
+
+(defun logx-view--record-counts ()
+  "Return cached `(TOTAL . VISIBLE)' record counts for current buffer."
+  (let ((key (list (buffer-chars-modified-tick)
+                   logx-view-min-level
+                   logx-view-category-filter
+                   jsonl-view-filter-predicate)))
+    (if (equal (car-safe logx-view--stats-cache) key)
+        (cdr logx-view--stats-cache)
+      (let ((total 0)
+            (visible 0))
+        (save-excursion
+          (goto-char (point-min))
+          (while (not (eobp))
+            (let ((pos (point)))
+              (when (and (not (get-text-property pos 'jsonl-expansion))
+                         (not (get-text-property pos 'logx-continuation))
+                         (or (get-text-property pos 'jsonl-record)
+                             (get-text-property pos 'logx-lvl)))
+                (cl-incf total)
+                (unless (invisible-p pos)
+                  (cl-incf visible))))
+            (forward-line 1)))
+        (let ((counts (cons total visible)))
+          (setq logx-view--stats-cache (cons key counts))
+          counts)))))
+
+(defun logx-view--counts-summary ()
+  "Return short counts string such as \"12\" or \"4/12\"."
+  (let* ((counts (logx-view--record-counts))
+         (total (car counts))
+         (visible (cdr counts)))
+    (if (< visible total)
+        (format "%d/%d" visible total)
+      (format "%d" total))))
+
+;;;###autoload
+(defun logx-view-set-format (format)
+  "Switch buffer log rendering FORMAT and re-render existing records.
+FORMAT is one of `structured', `jsonl', `pretty-json', or `compact'."
+  (interactive
+   (list (intern (completing-read "Log format: "
+                                  '("structured" "jsonl" "pretty-json" "compact")
+                                  nil t nil nil (symbol-name logx-view-display-format)))))
+  (unless (memq format '(structured jsonl pretty-json compact))
+    (user-error "Unknown logx-view format: %S" format))
+  (setq-local logx-view-display-format format)
+  (logx-view--rerender-buffer)
+  (message "Logx format: %s" format))
+
+;;;###autoload
+(defun logx-view-set-format-structured ()
+  "Render log buffer in structured column format."
+  (interactive)
+  (logx-view-set-format 'structured))
+
+;;;###autoload
+(defun logx-view-set-format-jsonl ()
+  "Render log buffer as colorized JSON Lines."
+  (interactive)
+  (logx-view-set-format 'jsonl))
+
+;;;###autoload
+(defun logx-view-set-format-pretty-json ()
+  "Render log buffer as colorized multi-line JSON objects."
+  (interactive)
+  (logx-view-set-format 'pretty-json))
+
+;;;###autoload
+(defun logx-view-set-format-compact ()
+  "Render log buffer in compact single-line format."
+  (interactive)
+  (logx-view-set-format 'compact))
+
+;;;###autoload
+(defun logx-view-cycle-format ()
+  "Cycle buffer rendering format across structured, jsonl, pretty-json, compact."
+  (interactive)
+  (logx-view-set-format
+   (pcase logx-view-display-format
+     ('structured 'jsonl)
+     ('jsonl 'pretty-json)
+     ('pretty-json 'compact)
+     (_ 'structured))))
+
+;;;###autoload
+(defun logx-view-toggle-data ()
+  "Toggle display of structured `:data' attributes in `structured' view."
+  (interactive)
+  (setq-local logx-view-show-data (not logx-view-show-data))
+  (logx-view--rerender-buffer)
+  (message "Structured data fields: %s" (if logx-view-show-data "shown" "hidden")))
+
+;;;###autoload
+(defun logx-view-toggle-source ()
+  "Toggle display of call-site source links in `structured'/`compact' views."
+  (interactive)
+  (setq-local logx-view-show-source (not logx-view-show-source))
+  (logx-view--rerender-buffer)
+  (message "Source links: %s" (if logx-view-show-source "shown" "hidden")))
 
 ;;;###autoload
 (defun logx-view-cycle-timestamp-mode ()
@@ -381,21 +622,28 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
           (:time :delta)
           (:delta :iso)
           (_ :time)))
-  (let ((inhibit-read-only t)
-        (pos (point-min))
-        (prev-ts nil))
-    (save-excursion
-      (while (< pos (point-max))
-        (goto-char pos)
-        (let ((ts-val (get-text-property pos 'logx-ts)))
-          (when ts-val
-            (let ((eol (line-end-position))
-                  (new-str (logx-view--format-timestamp ts-val logx-view-timestamp-mode prev-ts)))
-              (put-text-property pos (min (+ pos (length new-str)) eol)
-                                 'display new-str)
-              (setq prev-ts (if (numberp ts-val) ts-val prev-ts))))
+  (when (memq logx-view-display-format '(structured compact))
+    (let ((inhibit-read-only t)
+          (pos (point-min))
+          (prev-ts nil))
+      (save-excursion
+        (while (< pos (point-max))
+          (goto-char pos)
+          (let ((ts-val (get-text-property pos 'logx-ts)))
+            (when (and ts-val
+                       (not (get-text-property pos 'jsonl-expansion))
+                       (not (get-text-property pos 'logx-continuation)))
+              (let* ((eol (line-end-position))
+                     (ts-end (or (next-single-property-change pos 'logx-ts-span nil eol)
+                                 eol))
+                     (new-str (logx-view--format-timestamp
+                               ts-val logx-view-timestamp-mode prev-ts)))
+                (when (> ts-end pos)
+                  (put-text-property pos ts-end 'display new-str))
+                (setq prev-ts (if (numberp ts-val) ts-val prev-ts)))))
           (forward-line 1)
           (setq pos (point))))))
+  (force-mode-line-update)
   (message "Timestamp mode: %s" logx-view-timestamp-mode))
 
 ;;;###autoload
@@ -422,13 +670,17 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
   "Clear active severity and category filters, restoring all lines."
   (interactive)
   (setq logx-view-min-level nil
-        logx-view-category-filter nil)
+        logx-view-category-filter nil
+        jsonl-view-filter-predicate nil
+        logx-view--stats-cache nil)
   (let ((inhibit-read-only t))
     (remove-text-properties (point-min) (point-max) '(invisible nil)))
+  (force-mode-line-update)
   (message "Cleared all filters."))
 
 (defun logx-view--apply-filters ()
   "Apply active level and category filters via buffer-invisibility-spec."
+  (setq logx-view--stats-cache nil)
   (let ((inhibit-read-only t)
         (parent-hidden nil))
     (save-excursion
@@ -438,11 +690,12 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
                (rec (get-text-property pos 'jsonl-record))
                (lvl (get-text-property pos 'logx-lvl))
                (cat (get-text-property pos 'logx-cat))
-               (is-expansion (get-text-property pos 'jsonl-expansion))
+               (is-continuation (or (get-text-property pos 'jsonl-expansion)
+                                    (get-text-property pos 'logx-continuation)))
                (eol (line-end-position))
                (line-end (min (1+ eol) (point-max))))
           (cond
-           (is-expansion
+           (is-continuation
             (if parent-hidden
                 (put-text-property pos line-end 'invisible 'jsonl-filter-hidden)
               (remove-text-properties pos line-end '(invisible nil))))
@@ -464,7 +717,8 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
                 (remove-text-properties pos line-end '(invisible nil)))))
            (t
             (setq parent-hidden nil))))
-        (forward-line 1)))))
+        (forward-line 1))))
+  (force-mode-line-update))
 
 ;;; ----------------------------------------------------------------------------
 ;;; Live Ring Buffer Bridge & Batch Renderer
@@ -514,29 +768,38 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
       (setq logx-view--active-viewers
             (seq-filter (lambda (entry) (buffer-live-p (car entry)))
                         logx-view--active-viewers))
-      (dolist (entry logx-view--active-viewers)
-        (let ((buf (car entry))
-              (pred (cdr entry)))
-          (when (buffer-live-p buf)
-            (with-current-buffer buf
-              (let ((inhibit-read-only t)
-                    (orig-window (get-buffer-window buf 'visible))
-                    (should-follow jsonl-view-follow-mode))
-                (save-excursion
-                  (goto-char (point-max))
-                  (dolist (ev events)
-                    (when (funcall pred ev)
-                      (insert (logx-view-render-record ev))))
-                  (when (> (count-lines (point-min) (point-max)) logx-view-buffer-max-lines)
-                    (let ((excess (- (count-lines (point-min) (point-max)) logx-view-buffer-max-lines)))
-                      (goto-char (point-min))
-                      (forward-line excess)
-                      (delete-region (point-min) (point)))))
-                (when should-follow
-                  (if orig-window
-                      (with-selected-window orig-window
-                        (goto-char (point-max)))
-                    (goto-char (point-max))))))))))))
+      (seq-do
+       (lambda (entry)
+         (let ((buf (car entry))
+               (pred (cdr entry)))
+           (when (buffer-live-p buf)
+             (with-current-buffer buf
+               (let ((inhibit-read-only t)
+                     (orig-window (get-buffer-window buf 'visible))
+                     (should-follow jsonl-view-follow-mode)
+                     (prev-rec nil))
+                 (save-excursion
+                   (goto-char (point-max))
+                   (seq-do (lambda (ev)
+                             (when (funcall pred ev)
+                               (insert (logx-view-render-record ev prev-rec))
+                               (setq prev-rec ev)))
+                           events)
+                   (when (> (count-lines (point-min) (point-max)) logx-view-buffer-max-lines)
+                     (let ((excess (- (count-lines (point-min) (point-max)) logx-view-buffer-max-lines)))
+                       (goto-char (point-min))
+                       (forward-line excess)
+                       (delete-region (point-min) (point)))))
+                 (setq logx-view--stats-cache nil)
+                 (when (or logx-view-min-level logx-view-category-filter jsonl-view-filter-predicate)
+                   (logx-view--apply-filters))
+                 (when should-follow
+                   (if orig-window
+                       (with-selected-window orig-window
+                         (goto-char (point-max)))
+                     (goto-char (point-max))))
+                 (force-mode-line-update))))))
+       logx-view--active-viewers))))
 
 (defun logx-view--schedule-flush ()
   "Ensure a throttled flush timer is scheduled."
@@ -655,13 +918,95 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
   (interactive)
   (let ((inhibit-read-only t)
         (pred (or (alist-get (current-buffer) logx-view--active-viewers)
-                  (lambda (_ev) t))))
+                  (lambda (_ev) t)))
+        (prev-rec nil))
+    (setq logx-view--stats-cache nil)
     (erase-buffer)
-    (dolist (ev (logx--ring-to-list))
-      (when (funcall pred ev)
-        (insert (logx-view-render-record ev))))
+    (seq-do (lambda (ev)
+              (when (funcall pred ev)
+                (insert (logx-view-render-record ev prev-rec))
+                (setq prev-rec ev)))
+            (logx--ring-to-list))
+    (logx-view--apply-filters)
     (when jsonl-view-follow-mode
-      (goto-char (point-max)))))
+      (goto-char (point-max)))
+    (force-mode-line-update)))
+
+;;; ----------------------------------------------------------------------------
+;;; Mode-Line Commentary & Transient Menu
+;;; ----------------------------------------------------------------------------
+
+(defvar logx-view--mode-line-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map [mode-line mouse-1] #'logx-view-menu)
+    map)
+  "Keymap for clicking the right-hand mode-line commentary in `logx-view-mode'.")
+
+(defun logx-view--mode-line-commentary ()
+  "Return right-hand mode-line commentary summarizing format, counts, and filters."
+  (when (derived-mode-p 'logx-view-mode)
+    (let* ((counts (logx-view--record-counts))
+           (total (car counts))
+           (visible (cdr counts))
+           (fmt-label (pcase logx-view-display-format
+                        ('jsonl "jsonl")
+                        ('pretty-json "json")
+                        ('compact "compact")
+                        (_ "struct")))
+           (ts-label (substring (symbol-name logx-view-timestamp-mode) 1))
+           (count-str (if (< visible total)
+                          (format "%d/%d" visible total)
+                        (format "%d events" total)))
+           (flags (delq nil
+                        (list (when logx-view-min-level
+                                (format ">=%s" logx-view-min-level))
+                              (when logx-view-category-filter
+                                (format "cat:%s" logx-view-category-filter))
+                              (when jsonl-view-filter-predicate "match")
+                              (when jsonl-view-follow-mode "follow")
+                              (when (assq (current-buffer) logx-view--active-viewers)
+                                "live")))))
+      (propertize
+       (concat (format " %s|%s %s" fmt-label ts-label count-str)
+               (if flags (format " [%s]" (string-join flags " ")) "")
+               " ")
+       'face 'shadow
+       'mouse-face 'mode-line-highlight
+       'local-map logx-view--mode-line-map
+       'help-echo "mouse-1 / ?: open logx-view menu"))))
+
+;;;###autoload
+(transient-define-prefix logx-view-menu ()
+  "Transient menu for configuring `logx-view-mode' formatting and filters."
+  [:description (lambda ()
+                  (format "Logx View  [fmt: %s | ts: %s | %s]"
+                          logx-view-display-format
+                          (substring (symbol-name logx-view-timestamp-mode) 1)
+                          (logx-view--counts-summary)))
+   ["Format"
+    ("s" "Structured columns"      logx-view-set-format-structured)
+    ("j" "Colorized JSONL"         logx-view-set-format-jsonl)
+    ("J" "Pretty JSON (multiline)" logx-view-set-format-pretty-json)
+    ("k" "Compact single-line"     logx-view-set-format-compact)
+    ("t" "Cycle timestamp"         logx-view-cycle-timestamp-mode)]
+   ["Fields & Payloads"
+    ("d" "Toggle data attributes"  logx-view-toggle-data)
+    ("o" "Toggle source links"     logx-view-toggle-source)
+    ("e" "Payload expansion..."    jsonl-view-expansion-menu)
+    ("E" "Cycle expansion style"   jsonl-view-cycle-expansion-style)
+    ("TAB" "Toggle disclosure"     jsonl-view-toggle-disclosure)]
+   ["Filter & Stream"
+    ("l" "Minimum level"           logx-view-filter-level)
+    ("c" "Category regex"          logx-view-filter-category)
+    ("/" "Record JSON regex"       jsonl-view-filter)
+    ("C" "Clear filters"           logx-view-clear-filters)
+    ("F" "Toggle follow"           jsonl-view-toggle-follow)
+    ("B" "Fork filtered buffer"    logx-fork-filtered-buffer)]
+   ["Inspect & Actions"
+    ("i" "Toggle info pane"        jsonl-view-toggle-info)
+    ("w" "Copy JSON"               jsonl-view-copy-as-json)
+    ("g" "Refresh"                 revert-buffer)
+    ("q" "Quit menu"               transient-quit-one)]])
 
 ;;; ----------------------------------------------------------------------------
 ;;; Major Mode & Keymap
@@ -670,13 +1015,18 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
 (defvar logx-view-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map jsonl-view-mode-map)
-    (define-key map (kbd "RET")     #'logx-view-jump-to-source)
-    (define-key map (kbd "t")       #'logx-view-cycle-timestamp-mode)
-    (define-key map (kbd "l")       #'logx-view-filter-level)
-    (define-key map (kbd "c")       #'logx-view-filter-category)
-    (define-key map (kbd "C")       #'logx-view-clear-filters)
-    (define-key map (kbd "B")       #'logx-fork-filtered-buffer)
-    (define-key map (kbd "g")       #'revert-buffer)
+    (define-key map (kbd "RET") #'logx-view-jump-to-source)
+    (define-key map (kbd "?")   #'logx-view-menu)
+    (define-key map (kbd "m")   #'logx-view-menu)
+    (define-key map (kbd "v")   #'logx-view-cycle-format)
+    (define-key map (kbd "t")   #'logx-view-cycle-timestamp-mode)
+    (define-key map (kbd "d")   #'logx-view-toggle-data)
+    (define-key map (kbd "o")   #'logx-view-toggle-source)
+    (define-key map (kbd "l")   #'logx-view-filter-level)
+    (define-key map (kbd "c")   #'logx-view-filter-category)
+    (define-key map (kbd "C")   #'logx-view-clear-filters)
+    (define-key map (kbd "B")   #'logx-fork-filtered-buffer)
+    (define-key map (kbd "g")   #'revert-buffer)
     map)
   "Keymap for `logx-view-mode'.")
 
@@ -684,8 +1034,12 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
 (define-derived-mode logx-view-mode jsonl-view-mode "Logx-View"
   "Major mode for viewing live and persisted logx event streams."
   :group 'logx-view
+  (setq-local logx-view-display-format logx-view-default-format)
   (setq-local jsonl-view-formatter-function #'logx-view-render-record)
   (setq-local revert-buffer-function #'logx-view-refresh)
+  (setq-local mode-line-misc-info
+              (append mode-line-misc-info
+                      '((:eval (logx-view--mode-line-commentary)))))
   (add-hook 'kill-buffer-hook #'logx-view--on-kill-buffer nil t)
   (add-hook 'post-command-hook #'logx-view--keep-popup nil t)
   (add-hook 'window-scroll-functions #'logx-view--keep-scrolled-popup nil t))

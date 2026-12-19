@@ -307,5 +307,110 @@
         (when-let* ((buf (get-buffer buf-name)))
           (kill-buffer buf))))))
 
+(ert-deftest test-logx-view-format-jsonl-and-colorization ()
+  "Verify switching to `jsonl' renders colorized valid JSON preserving properties."
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t))
+      (insert (logx-view-render-record
+               '(:seq 1 :ts 1700000000.0 :lvl warn :cat sprite :msg "slow op" :data (:dur 0.2)))))
+    (logx-view-set-format-jsonl)
+    (should (eq logx-view-display-format 'jsonl))
+    (goto-char (point-min))
+    (let* ((line (buffer-substring-no-properties (line-beginning-position) (line-end-position)))
+           (parsed (json-parse-string line :object-type 'plist)))
+      (should (equal (plist-get parsed :lvl) "warn"))
+      (should (equal (plist-get parsed :cat) "sprite"))
+      (should (equal (plist-get parsed :msg) "slow op")))
+    ;; Verify semantic faces applied on keys, level, category, number
+    (goto-char (point-min))
+    (should (search-forward "\"lvl\"" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face) 'logx-view-key))
+    (should (search-forward "\"warn\"" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face) 'logx-view-level-warn))
+    (should (search-forward "\"sprite\"" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face) 'logx-view-category))
+    (should (search-forward "0.2" nil t))
+    (should (eq (get-text-property (match-beginning 0) 'face) 'font-lock-constant-face))))
+
+(ert-deftest test-logx-view-pretty-json-and-counts ()
+  "Verify `pretty-json' multi-line records count as single events and filter cleanly."
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t))
+      (insert (logx-view-render-record '(:seq 1 :ts 100.0 :lvl debug :cat app :msg "d1")))
+      (insert (logx-view-render-record '(:seq 2 :ts 101.0 :lvl error :cat sys :msg "e1"))))
+    (logx-view-set-format-pretty-json)
+    (should (equal (logx-view--record-counts) '(2 . 2)))
+    (logx-view-filter-level 'error)
+    (should (equal (logx-view--record-counts) '(2 . 1)))
+    (goto-char (point-min))
+    (should (invisible-p (point)))
+    ;; Continuation lines of first pretty-json record are also hidden
+    (forward-line 2)
+    (should (invisible-p (point)))
+    ;; Second record starts with error and is visible
+    (should (search-forward "\"e1\"" nil t))
+    (should-not (invisible-p (match-beginning 0)))))
+
+(ert-deftest test-logx-view-toggle-data-source-and-compact ()
+  "Verify compact format and toggling data/source visibility."
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t))
+      (insert (logx-view-render-record
+               '(:seq 1 :ts 100.0 :lvl info :cat app :msg "hi"
+                 :src (:file "app.el" :line 9) :k 42))))
+    (should (string-match-p "k: 42" (buffer-string)))
+    (should (string-match-p "app\\.el:9" (buffer-string)))
+    (logx-view-toggle-data)
+    (should-not (string-match-p "k: 42" (buffer-string)))
+    (should (string-match-p "app\\.el:9" (buffer-string)))
+    (logx-view-toggle-source)
+    (should-not (string-match-p "app\\.el:9" (buffer-string)))
+    (logx-view-toggle-data)
+    (logx-view-set-format-compact)
+    (should-not (string-match-p "k: 42" (buffer-string)))))
+
+(ert-deftest test-logx-view-mode-line-commentary ()
+  "Verify right-hand mode-line commentary tracks format, counts, and filters."
+  (with-temp-buffer
+    (logx-view-mode)
+    (should (seq-some (lambda (item)
+                        (equal item '(:eval (logx-view--mode-line-commentary))))
+                      mode-line-misc-info))
+    (let ((inhibit-read-only t))
+      (insert (logx-view-render-record '(:seq 1 :ts 100.0 :lvl info :cat app :msg "a")))
+      (insert (logx-view-render-record '(:seq 2 :ts 101.0 :lvl warn :cat sys :msg "b"))))
+    (let ((commentary (logx-view--mode-line-commentary)))
+      (should (string-match-p "struct|time 2 events" commentary)))
+    (logx-view-set-format-jsonl)
+    (logx-view-filter-level 'warn)
+    (logx-view-filter-category "sys")
+    (let ((commentary (logx-view--mode-line-commentary)))
+      (should (string-match-p "jsonl|time 1/2" commentary))
+      (should (string-match-p ">=warn" commentary))
+      (should (string-match-p "cat:sys" commentary)))))
+
+(ert-deftest test-logx-view-menu-transient-and-bindings ()
+  "Verify `logx-view-menu' is defined with unique keys and keymap bindings."
+  (should (get 'logx-view-menu 'transient--layout))
+  (should (eq (lookup-key logx-view-mode-map (kbd "?")) #'logx-view-menu))
+  (should (eq (lookup-key logx-view-mode-map (kbd "m")) #'logx-view-menu))
+  (should (eq (lookup-key logx-view-mode-map (kbd "v")) #'logx-view-cycle-format))
+  (let ((queue (list (get 'logx-view-menu 'transient--layout)))
+        (keys nil))
+    (while queue
+      (let ((node (pop queue)))
+        (cond
+         ((and (vectorp node) (not (byte-code-function-p node)))
+          (setq queue (append (seq-into node 'list) queue)))
+         ((and (consp node) (eq (car node) 'transient-suffix))
+          (when-let* ((k (plist-get (cdr node) :key)))
+            (push k keys)))
+         ((consp node)
+          (setq queue (append node queue))))))
+    (should (= (length keys) (length (delete-dups (copy-sequence keys)))))))
+
 (provide 'test-logx-view)
 ;;; test-logx-view.el ends here
