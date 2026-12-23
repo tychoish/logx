@@ -412,6 +412,27 @@
           (setq queue (append node queue))))))
     (should (= (length keys) (length (delete-dups (copy-sequence keys)))))))
 
+(ert-deftest test-logx-view-structured-payload-renders-json ()
+  "Verify structured `:data' payloads expand and render inline as JSON."
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t))
+      (insert (logx-view-render-record
+               '(:seq 1 :ts 100.0 :lvl info :cat app :msg "evt"
+                 :ok t :bad :false :tags [alpha beta]
+                 :payload (:nested sym :count 3)))))
+    (should (string-match-p "ok: true" (buffer-string)))
+    (should (string-match-p "bad: false" (buffer-string)))
+    (should (string-match-p "tags: \\[\"alpha\",\"beta\"\\]" (buffer-string)))
+    (goto-char (point-min))
+    (should (search-forward "▶" nil t))
+    (goto-char (match-beginning 0))
+    (let ((btn (button-at (point))))
+      (should btn)
+      (jsonl-view--toggle-disclosure-action btn))
+    (should (string-match-p "\"nested\": \"sym\"" (buffer-string)))
+    (should (string-match-p "\"count\": 3" (buffer-string)))))
+
 (ert-deftest test-logx-view-show-logs-keyword-args ()
   "Verify `logx-show-logs' accepts :buffer-name, :buffer, and :sole-window."
   (save-window-excursion

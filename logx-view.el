@@ -399,30 +399,45 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
           (let* ((k (car tail))
                  (v (cadr tail)))
             (unless (or (null v) (eq v :null))
-              (let* ((k-name (if (keywordp k) (substring (symbol-name k) 1) (format "%s" k)))
-                     (v-str (format "%s" v)))
+              (let ((k-name (if (keywordp k) (substring (symbol-name k) 1) (format "%s" k))))
                 (insert "  " (propertize (format "%s:" k-name) 'face 'logx-view-key) " ")
-                (if (or (consp v) (hash-table-p v))
-                    (insert-text-button "▶"
-                                        'action #'jsonl-view--toggle-disclosure-action
-                                        'jsonl-value v
-                                        'jsonl-expanded nil
-                                        'face 'jsonl-view-disclosure-button
-                                        'help-echo "mouse-1, RET: expand payload"
-                                        'follow-link t)
-                  (if (> (length v-str) jsonl-view-truncate-length)
-                      (progn
-                        (insert (propertize (substring v-str 0 jsonl-view-truncate-length)
-                                            'face 'font-lock-string-face))
-                        (insert " ")
-                        (insert-text-button "…"
+                (if (or (consp v) (hash-table-p v) (vectorp v))
+                    (let* ((sanitized (logx--sanitize-value v))
+                           (json-str (condition-case nil
+                                         (json-serialize sanitized)
+                                       (error (format "%S" sanitized)))))
+                      (if (and (vectorp v) (<= (length json-str) jsonl-view-truncate-length))
+                          (insert (propertize json-str 'face 'font-lock-constant-face))
+                        (insert-text-button "▶"
                                             'action #'jsonl-view--toggle-disclosure-action
-                                            'jsonl-value v
+                                            'jsonl-value sanitized
                                             'jsonl-expanded nil
                                             'face 'jsonl-view-disclosure-button
-                                            'help-echo "mouse-1, RET: expand full text"
-                                            'follow-link t))
-                    (insert (propertize v-str 'face (if (numberp v) 'font-lock-constant-face 'font-lock-string-face))))))))
+                                            'help-echo "mouse-1, RET: expand JSON payload"
+                                            'follow-link t)))
+                  (let ((v-str (cond
+                                ((stringp v) v)
+                                ((eq v t) "true")
+                                ((eq v :false) "false")
+                                ((numberp v) (number-to-string v))
+                                (t (condition-case nil
+                                       (json-serialize (logx--sanitize-value v))
+                                     (error (format "%s" v)))))))
+                    (if (> (length v-str) jsonl-view-truncate-length)
+                        (progn
+                          (insert (propertize (substring v-str 0 jsonl-view-truncate-length)
+                                              'face 'font-lock-string-face))
+                          (insert " ")
+                          (insert-text-button "…"
+                                              'action #'jsonl-view--toggle-disclosure-action
+                                              'jsonl-value v-str
+                                              'jsonl-expanded nil
+                                              'face 'jsonl-view-disclosure-button
+                                              'help-echo "mouse-1, RET: expand full text"
+                                              'follow-link t))
+                      (insert (propertize v-str 'face (if (or (numberp v) (memq v '(t :false)))
+                                                          'font-lock-constant-face
+                                                        'font-lock-string-face)))))))))
           (setq tail (cddr tail)))))
     (when (and logx-view-show-source src)
       (let* ((file (or (plist-get src :file)
