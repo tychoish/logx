@@ -670,6 +670,29 @@ Returns the number of flushed events."
   "Unregister subscriber ID from log event delivery."
   (setq logx--active-subscribers (assq-delete-all id logx--active-subscribers)))
 
+(defconst logx--ignored-caller-frames
+  '(backtrace-frame apply funcall funcall-interactively call-interactively
+    apply-partially eval eval-expression load byte-code closure
+    condition-case unwind-protect let let* progn prog1 prog2
+    if when unless cond pcase and or
+    save-excursion save-restriction save-current-buffer
+    with-current-buffer with-temp-buffer
+    mapc mapcar mapcan mapconcat maphash dolist dotimes while
+    seq-do seq-do-indexed seq-map seq-map-indexed seq-mapcat
+    seq-each seq-filter seq-remove seq-find seq-some seq-every-p seq-reduce
+    map-do map-apply cl-mapc cl-mapcar cl-dolist
+    run-hooks run-hook-with-args run-hook-with-args-until-failure
+    run-hook-with-args-until-success)
+  "Frame symbols skipped when walking the backtrace for a log call site.")
+
+(defun logx--ignored-caller-frame-p (sym)
+  "Return non-nil when SYM is plumbing or iteration rather than a caller."
+  (let ((name (symbol-name sym)))
+    (or (string-prefix-p "logx" name)
+        (string-prefix-p "internal--" name)
+        (string-prefix-p "cl--" name)
+        (memq sym logx--ignored-caller-frames))))
+
 (defun logx--emit-event (level category msg src data)
   "Construct, store, and dispatch structured event record."
   (let* ((resolved-src
@@ -688,11 +711,10 @@ Returns the number of flushed events."
                 src)))
            (t
             (let ((fn nil) (i 1))
-              (while (and (not fn) (< i 25))
+              (while (and (not fn) (< i 40))
                 (let ((frame (backtrace-frame i)))
                   (when (and frame (car frame) (symbolp (cadr frame))
-                             (not (string-prefix-p "logx" (symbol-name (cadr frame))))
-                             (not (memq (cadr frame) '(backtrace-frame apply funcall eval))))
+                             (not (logx--ignored-caller-frame-p (cadr frame))))
                     (setq fn (cadr frame))))
                 (cl-incf i))
               (if (and fn (symbolp fn))

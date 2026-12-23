@@ -521,6 +521,10 @@
   "Sample helper function for backtrace resolution testing."
   (logx-info :cat 'sample :msg "From caller"))
 
+(defun test-logx--sample-mapc-caller ()
+  "Sample helper calling `logx-info' inside `mapc'."
+  (mapc (lambda (_x) (logx-info :cat 'sample :msg "From mapc")) '(1)))
+
 (ert-deftest test-logx-caller-resolution ()
   "Verify that emitting from a named function discovers the enclosing function."
   (let ((received nil))
@@ -530,7 +534,12 @@
           (test-logx--sample-caller)
           (should received)
           (let ((src (plist-get (car received) :src)))
-            (should (equal (plist-get src :fn) 'test-logx--sample-caller))))
+            (should (equal (plist-get src :fn) 'test-logx--sample-caller)))
+          (setq received nil)
+          (test-logx--sample-mapc-caller)
+          (should received)
+          (let ((src (plist-get (car received) :src)))
+            (should (equal (plist-get src :fn) 'test-logx--sample-mapc-caller))))
       (logx-unregister-subscriber 'caller-sub)
       (logx-flush))))
 
