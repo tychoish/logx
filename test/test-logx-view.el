@@ -460,5 +460,31 @@
         (when-let* ((b (get-buffer "*logs*"))) (kill-buffer b))
         (when (buffer-live-p other-buf) (kill-buffer other-buf))))))
 
+(ert-deftest test-logx-view-structured-payload-toggle-roundtrip ()
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t)
+          (jsonl-view-truncate-length 10)
+          (obj (make-hash-table :test #'equal)))
+      (setf (map-elt obj "flag") :false)
+      (insert (logx-view-render-record
+               (list :seq 1 :ts 100.0 :lvl 'info :cat 'app :msg "evt"
+                     :config obj :vector [long-name long-name]
+                     :text "abcdefghijklmnop")))
+      (let ((collapsed (buffer-substring-no-properties (point-min) (point-max))))
+        (dolist (case '(("config:" . "\"flag\": false")
+                        ("vector:" . "\"long-name\"")
+                        ("text:" . "abcdefghijklmnop")))
+          (goto-char (point-min))
+          (search-forward (car case))
+          (let ((button (next-button (point))))
+            (should button)
+            (jsonl-view--toggle-disclosure-action button)
+            (should (string-match-p (regexp-quote (cdr case)) (buffer-string)))
+            (goto-char (point-min))
+            (search-forward (car case))
+            (jsonl-view--toggle-disclosure-action (next-button (point)))
+            (should (equal (buffer-string) collapsed))))))))
+
 (provide 'test-logx-view)
 ;;; test-logx-view.el ends here

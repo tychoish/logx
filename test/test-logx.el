@@ -543,6 +543,23 @@
       (logx-unregister-subscriber 'caller-sub)
       (logx-flush))))
 
+(defun test-logx--sample-seq-caller ()
+  (seq-do (lambda (_item) (logx-info :cat 'sample :msg "From seq-do")) '(1)))
+
+(ert-deftest test-logx-caller-resolution-with-seq-and-explicit-source ()
+  (let ((explicit '(:file "explicit.el" :line 42 :fn explicit))
+        received)
+    (logx-register-subscriber 'test-source (lambda (event) (push event received)))
+    (unwind-protect
+        (progn
+          (test-logx--sample-seq-caller)
+          (should (eq (plist-get (plist-get (car received) :src) :fn)
+                      'test-logx--sample-seq-caller))
+          (logx--emit-event 'info 'sample "Explicit source" explicit nil)
+          (should (equal (plist-get (car received) :src) explicit)))
+      (logx-unregister-subscriber 'test-source)
+      (logx-flush))))
+
 (ert-deftest test-logx-time-return-value ()
   "Verify `logx-time' and `with-logx-time' preserve return values across spec variants."
   ;; String spec
