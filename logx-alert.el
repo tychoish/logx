@@ -64,21 +64,31 @@ non-nil."
 
 ;;;###autoload
 (defun logx-alert-register ()
-  "Register `logx' and `echo-area-only' styles with `alert' if loaded."
+  "Register `logx' style with `alert' if loaded."
   (when (fboundp 'alert-define-style)
     (alert-define-style 'logx
                         :title "Logx Structured Logger"
-                        :notifier #'logx-alert-sink)
+                        :notifier #'logx-alert-sink)))
+
+;;;###autoload
+(defun logx-alert-deregister ()
+  "Deregister `logx' style from `alert'."
+  (when (boundp 'alert-styles)
+    (setq alert-styles (assoc-delete-all 'logx alert-styles))))
+
+;;;###autoload
+(defun logx-alert-echo-register ()
+  "Register `echo-area-only' style with `alert' if loaded."
+  (when (fboundp 'alert-define-style)
     (alert-define-style 'echo-area-only
                         :title "Echo Area Only (no *Messages*)"
                         :notifier #'logx-alert-echo-sink
                         :remover #'logx-alert-echo-remove)))
 
 ;;;###autoload
-(defun logx-alert-deregister ()
-  "Deregister `logx' and `echo-area-only' styles from `alert'."
+(defun logx-alert-echo-deregister ()
+  "Deregister `echo-area-only' style from `alert'."
   (when (boundp 'alert-styles)
-    (setq alert-styles (assoc-delete-all 'logx alert-styles))
     (setq alert-styles (assoc-delete-all 'echo-area-only alert-styles))))
 
 (defun logx-alert--after-load (&rest _)
@@ -86,6 +96,12 @@ non-nil."
   (when (featurep 'alert)
     (logx-alert-register)
     (remove-hook 'after-load-functions #'logx-alert--after-load)))
+
+(defun logx-alert-echo--after-load (&rest _)
+  "Register `echo-area-only' style once `alert' is loaded."
+  (when (featurep 'alert)
+    (logx-alert-echo-register)
+    (remove-hook 'after-load-functions #'logx-alert-echo--after-load)))
 
 ;;;###autoload
 (define-minor-mode logx-alert-mode
@@ -98,6 +114,18 @@ non-nil."
         (add-hook 'after-load-functions #'logx-alert--after-load))
     (remove-hook 'after-load-functions #'logx-alert--after-load)
     (logx-alert-deregister)))
+
+;;;###autoload
+(define-minor-mode logx-alert-echo-mode
+  "Global minor mode registering the `echo-area-only' style with `alert'."
+  :global t
+  :group 'logx
+  (if logx-alert-echo-mode
+      (if (featurep 'alert)
+          (logx-alert-echo-register)
+        (add-hook 'after-load-functions #'logx-alert-echo--after-load))
+    (remove-hook 'after-load-functions #'logx-alert-echo--after-load)
+    (logx-alert-echo-deregister)))
 
 (provide 'logx-alert)
 ;;; logx-alert.el ends here

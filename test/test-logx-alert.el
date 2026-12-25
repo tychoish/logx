@@ -64,18 +64,23 @@
       (should (equal captured "Alert notification")))))
 
 (ert-deftest test-logx-alert-register ()
-  "Verify registration registers both `logx' and `echo-area-only' styles."
+  "Verify `logx-alert-register' and `logx-alert-echo-register' independently."
   (let ((registered nil))
     (cl-letf (((symbol-function 'alert-define-style)
                (lambda (name &rest args)
                  (push (cons name args) registered))))
       (logx-alert-register)
-      (let ((logx-entry (assq 'logx registered))
-            (echo-entry (assq 'echo-area-only registered)))
-        (should logx-entry)
+      (should (assq 'logx registered))
+      (should-not (assq 'echo-area-only registered))
+      (let ((logx-entry (assq 'logx registered)))
         (should (equal (plist-get (cdr logx-entry) :title) "Logx Structured Logger"))
-        (should (equal (plist-get (cdr logx-entry) :notifier) #'logx-alert-sink))
-        (should echo-entry)
+        (should (equal (plist-get (cdr logx-entry) :notifier) #'logx-alert-sink)))
+
+      (setq registered nil)
+      (logx-alert-echo-register)
+      (should (assq 'echo-area-only registered))
+      (should-not (assq 'logx registered))
+      (let ((echo-entry (assq 'echo-area-only registered)))
         (should (equal (plist-get (cdr echo-entry) :notifier) #'logx-alert-echo-sink))
         (should (equal (plist-get (cdr echo-entry) :remover) #'logx-alert-echo-remove))))))
 
@@ -100,18 +105,22 @@
       (should-not (plist-get (car captured) :log-max)))))
 
 (ert-deftest test-logx-alert-deregister ()
-  "Verify deregistration removes logx and echo-area-only from alert-styles."
+  "Verify deregistration removes only its own style from `alert-styles'."
   (let ((alert-styles '((logx :title "Logx")
                         (echo-area-only :title "Echo")
                         (other :title "Other"))))
     (logx-alert-deregister)
     (should-not (assq 'logx alert-styles))
+    (should (assq 'echo-area-only alert-styles))
+    (should (assq 'other alert-styles))
+    (logx-alert-echo-deregister)
     (should-not (assq 'echo-area-only alert-styles))
     (should (assq 'other alert-styles))))
 
 (ert-deftest test-logx-alert-mode-when-alert-loaded ()
-  "Enabling `logx-alert-mode' registers style when alert is loaded."
+  "Enabling each alert minor mode registers only its own style."
   (let ((logx-alert-mode nil)
+        (logx-alert-echo-mode nil)
         (registered nil)
         (alert-styles nil))
     (cl-letf (((symbol-function 'featurep)
@@ -121,21 +130,37 @@
                  (push (cons name args) registered))))
       (logx-alert-mode 1)
       (should (assq 'logx registered))
-      (should (assq 'echo-area-only registered))
+      (should-not (assq 'echo-area-only registered))
       (logx-alert-mode -1)
-      (should-not logx-alert-mode))))
+      (should-not logx-alert-mode)
+
+      (setq registered nil)
+      (logx-alert-echo-mode 1)
+      (should (assq 'echo-area-only registered))
+      (should-not (assq 'logx registered))
+      (logx-alert-echo-mode -1)
+      (should-not logx-alert-echo-mode))))
 
 (ert-deftest test-logx-alert-mode-deferred-and-disable ()
-  "Enabling `logx-alert-mode' adds after-load hook when alert not loaded; disabling cleans up."
+  "Deferred hooks for `logx-alert-mode' and `logx-alert-echo-mode' stay separate."
   (let ((logx-alert-mode nil)
+        (logx-alert-echo-mode nil)
         (after-load-functions nil)
-        (alert-styles '((logx :title "Logx"))))
+        (alert-styles '((logx :title "Logx")
+                        (echo-area-only :title "Echo"))))
     (cl-letf (((symbol-function 'featurep) (lambda (&rest _) nil)))
       (logx-alert-mode 1)
+      (logx-alert-echo-mode 1)
       (should (memq #'logx-alert--after-load after-load-functions))
+      (should (memq #'logx-alert-echo--after-load after-load-functions))
       (logx-alert-mode -1)
       (should-not (memq #'logx-alert--after-load after-load-functions))
-      (should-not (assq 'logx alert-styles)))))
+      (should (memq #'logx-alert-echo--after-load after-load-functions))
+      (should-not (assq 'logx alert-styles))
+      (should (assq 'echo-area-only alert-styles))
+      (logx-alert-echo-mode -1)
+      (should-not (memq #'logx-alert-echo--after-load after-load-functions))
+      (should-not (assq 'echo-area-only alert-styles)))))
 
 (provide 'test-logx-alert)
 ;;; test-logx-alert.el ends here

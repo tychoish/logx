@@ -184,13 +184,28 @@ When nil, `message-log-max' is bound to nil for echo-area-only output."
 (defvar logx-event-hook nil
   "Hook run with one argument (the newly emitted event plist).")
 
+(defun logx--normalize-name (value)
+  "Convert keyword, symbol, string, or other VALUE to a string name.
+Keywords lose their leading colon."
+  (cond
+   ((keywordp value) (substring (symbol-name value) 1))
+   ((symbolp value) (symbol-name value))
+   ((stringp value) value)
+   (t (format "%s" value))))
+
+(defun logx--normalize-symbol (value)
+  "Convert keyword, symbol, or string VALUE to an interned symbol, or nil.
+Strings use `intern-soft' to avoid interning arbitrary input."
+  (cond
+   ((keywordp value) (intern (substring (symbol-name value) 1)))
+   ((symbolp value) value)
+   ((stringp value) (intern-soft value))
+   (t nil)))
+
 ;;;###autoload
 (defun logx-canonical-level (level)
   "Resolve LEVEL (symbol, keyword, or string) to a canonical severity symbol."
-  (let* ((sym (cond ((keywordp level) (intern (substring (symbol-name level) 1)))
-                    ((symbolp level) level)
-                    ((stringp level) (intern-soft level))
-                    (t nil)))
+  (let* ((sym (logx--normalize-symbol level))
          (aliased (and sym (or (alist-get sym logx--level-aliases) sym))))
     (and aliased (assq aliased logx--severity-weights) aliased)))
 
@@ -213,14 +228,8 @@ When nil, `message-log-max' is bound to nil for echo-area-only output."
   "Return non-nil if LEVEL meets or exceeds active threshold for CATEGORY."
   (let* ((weight (logx-level-weight level))
          (cat-thresh (when category
-                       (let* ((cat-sym (cond ((keywordp category)
-                                              (intern (substring (symbol-name category) 1)))
-                                             ((symbolp category) category)
-                                             ((stringp category) (intern-soft category))
-                                             (t nil)))
-                              (cat-str (if (keywordp category)
-                                           (substring (symbol-name category) 1)
-                                         (format "%s" category))))
+                       (let ((cat-sym (logx--normalize-symbol category))
+                             (cat-str (logx--normalize-name category)))
                          (or (and cat-sym (map-elt logx-category-levels cat-sym))
                              (map-elt logx-category-levels cat-str)
                              (map-elt logx-category-levels category)))))
@@ -732,7 +741,8 @@ Returns the number of flushed events."
            ((and src (plist-get src :line) (> (plist-get src :line) 1))
             src)
            ((and src (plist-get src :fn) (symbolp (plist-get src :fn)))
-            (let ((loc (ignore-errors (find-function-noselect (plist-get src :fn) t))))
+            (let ((loc (let ((vc-handled-backends nil))
+                         (ignore-errors (find-function-noselect (plist-get src :fn) t)))))
               (if (and loc (car loc) (cdr loc))
                   (let ((buf (car loc)) (pos (cdr loc)))
                     (with-current-buffer buf
@@ -750,7 +760,8 @@ Returns the number of flushed events."
                     (setq fn (cadr frame))))
                 (cl-incf i))
               (if (and fn (symbolp fn))
-                  (let ((loc (ignore-errors (find-function-noselect fn t))))
+                  (let ((loc (let ((vc-handled-backends nil))
+                               (ignore-errors (find-function-noselect fn t)))))
                     (if (and loc (car loc) (cdr loc))
                         (let ((buf (car loc)) (pos (cdr loc)))
                           (with-current-buffer buf
@@ -830,20 +841,10 @@ non-nil, and does not record a structured log event."
   "Return non-nil if CATEGORY is allowed by `logx-echo-categories'."
   (if (null logx-echo-categories)
       t
-    (let ((cat-str (cond
-                    ((keywordp category) (substring (symbol-name category) 1))
-                    ((symbolp category) (symbol-name category))
-                    ((stringp category) category)
-                    (t (format "%s" category)))))
-      (seq-some
-       (lambda (entry)
-         (let ((entry-str (cond
-                           ((keywordp entry) (substring (symbol-name entry) 1))
-                           ((symbolp entry) (symbol-name entry))
-                           ((stringp entry) entry)
-                           (t (format "%s" entry)))))
-           (equal cat-str entry-str)))
-       logx-echo-categories))))
+    (let ((cat-str (logx--normalize-name category)))
+      (seq-some (lambda (entry)
+                  (equal cat-str (logx--normalize-name entry)))
+                logx-echo-categories))))
 
 (defun logx--echo-subscriber (event)
   "Display structured EVENT in the echo area when it meets echo policy."
@@ -943,6 +944,22 @@ log message."
                 ,msg-sym)))))))
    (t emit-form)))
 
+(defun logx--build-emit-form (level-expr cat-expr msg-arg src-form src data-forms)
+  "Return form emitting a logx event for LEVEL-EXPR and CAT-EXPR."
+  (if src-form
+      (let ((src-sym (gensym "src-")))
+        `(let ((,src-sym (or ,src-form ',src)))
+           (logx--emit-event ,level-expr
+                             ,cat-expr
+                             ,msg-arg
+                             ,src-sym
+                             (list ,@data-forms))))
+    `(logx--emit-event ,level-expr
+                       ,cat-expr
+                       ,msg-arg
+                       ',src
+                       (list ,@data-forms))))
+
 (defun logx--expand-macro (level args macro-sym)
   "Expand logging macro for LEVEL with ARGS and MACRO-SYM.
 When LEVEL is nil, dynamically evaluates `logx-default-event-level' at runtime."
@@ -956,41 +973,27 @@ When LEVEL is nil, dynamically evaluates `logx-default-event-level' at runtime."
              (data-forms (plist-get parsed :data))
              (src (logx--capture-call-site macro-sym))
              (msg-sym (and echo-form (gensym "msg-")))
-             (msg-arg (if echo-form msg-sym msg-form)))
+             (msg-arg (if echo-form msg-sym msg-form))
+             (dynamic-cat (and cat-form
+                               (not (or (symbolp cat-form)
+                                        (keywordp cat-form)
+                                        (stringp cat-form))))))
         (cond
          ;; 1. Static compile-time level (zero-cost path)
          (level
           (let* ((zero-cost (and echo-form (logx--zero-cost-p level)))
-                 (emit-fn
-                  (lambda (cat-expr)
-                    (cond
-                     (zero-cost nil)
-                     (src-form
-                      (let ((src-sym (gensym "src-")))
-                        `(let ((,src-sym (or ,src-form ',src)))
-                           (logx--emit-event ',level
-                                             ,cat-expr
-                                             ,msg-arg
-                                             ,src-sym
-                                             (list ,@data-forms)))))
-                     (t
-                      `(logx--emit-event ',level
-                                         ,cat-expr
-                                         ,msg-arg
-                                         ',src
-                                         (list ,@data-forms))))))
                  (build-form
                   (lambda (cat-expr)
                     (let ((gated (if zero-cost
                                      nil
                                    `(when (logx--level-enabled-p ',level ,cat-expr)
-                                      ,(funcall emit-fn cat-expr)))))
+                                      ,(logx--build-emit-form
+                                        `',level cat-expr msg-arg src-form src data-forms)))))
                       (if echo-form
                           `(let ((,msg-sym ,msg-form))
                              ,(logx--emit-with-echo-form gated msg-sym echo-form))
                         gated)))))
-            (if (and cat-form
-                     (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
+            (if dynamic-cat
                 (let ((cat-sym (gensym "cat-")))
                   `(let ((,cat-sym ,cat-form))
                      ,(funcall build-form cat-sym)))
@@ -999,40 +1002,24 @@ When LEVEL is nil, dynamically evaluates `logx-default-event-level' at runtime."
          ;; 2. Dynamic runtime default level (hygienic gensym bindings)
          (t
           (let* ((lvl-sym (gensym "lvl-"))
-                 (emit-fn
-                  (lambda (cat-expr)
-                    (if src-form
-                        (let ((src-sym (gensym "src-")))
-                          `(let ((,src-sym (or ,src-form ',src)))
-                             (logx--emit-event ,lvl-sym
-                                               ,cat-expr
-                                               ,msg-arg
-                                               ,src-sym
-                                               (list ,@data-forms))))
-                      `(logx--emit-event ,lvl-sym
-                                         ,cat-expr
-                                         ,msg-arg
-                                         ',src
-                                         (list ,@data-forms)))))
+                 (lvl-init `(or (and (boundp 'logx-default-event-level)
+                                     logx-default-event-level)
+                                'debug))
                  (build-form
                   (lambda (cat-expr)
                     (let ((gated `(when (logx--level-enabled-p ,lvl-sym ,cat-expr)
-                                    ,(funcall emit-fn cat-expr))))
+                                    ,(logx--build-emit-form
+                                      lvl-sym cat-expr msg-arg src-form src data-forms))))
                       (if echo-form
                           `(let ((,msg-sym ,msg-form))
                              ,(logx--emit-with-echo-form gated msg-sym echo-form))
                         gated)))))
-            (if (and cat-form
-                     (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
+            (if dynamic-cat
                 (let ((cat-sym (gensym "cat-")))
-                  `(let ((,lvl-sym (or (and (boundp 'logx-default-event-level)
-                                            logx-default-event-level)
-                                       'debug))
+                  `(let ((,lvl-sym ,lvl-init)
                          (,cat-sym ,cat-form))
                      ,(funcall build-form cat-sym)))
-              `(let ((,lvl-sym (or (and (boundp 'logx-default-event-level)
-                                        logx-default-event-level)
-                                   'debug)))
+              `(let ((,lvl-sym ,lvl-init))
                  ,(funcall build-form cat-form))))))))))
 
 ;;;###autoload

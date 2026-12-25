@@ -136,6 +136,10 @@ git clone https://github.com/tychoish/logx.git ~/src/logx
 | ~logx-journald-socket~ | string | =/run/systemd/journal/socket= | Path to systemd-journald datagram socket |
 | ~logx-syslog-socket~ | string | =/dev/log= | Path to syslog datagram socket |
 | ~logx-quarantined-packages~ | list | ='("eglot" "flymake" "magit" "eldoc")= | Packages intercepted by =logx-quarantine-mode= |
+| ~logx-echo-enabled~ | boolean | =t= | Enable echo-area-only notifications for =:echo= and =logx-echo-mode= |
+| ~logx-echo-level~ | symbol | ='warn= | Minimum severity echoed automatically by =logx-echo-mode= |
+| ~logx-echo-categories~ | list/nil | =nil= | Optional category allowlist for =logx-echo-mode= |
+| ~logx-echo-log-to-messages~ | boolean | =nil= | When non-nil, echoed messages also append to =*Messages*= |
 | ~jsonl-view-truncate-length~ | integer | =80= | Max string length before inline disclosure widget |
 
 * Workflows
@@ -173,6 +177,56 @@ Emit structured events with key-value pairs. Keys can be keyword symbols, string
 (logx-alert :cat 'security :msg "Multiple failed authentications" :target "admin")
 (logx-fatal :cat 'system :msg "Out of memory" :free-bytes 0)
 #+END_SRC
+
+** Echo-Area-Only Notifications & Migration Rubric
+:PROPERTIES:
+:CUSTOM_ID: echo-area-only-notifications
+:END:
+
+Use echo-area-only notifications to keep interactive feedback visible without
+cluttering =*Messages*=. By default, =message-log-max= is bound to =nil= unless
+~logx-echo-log-to-messages~ is non-nil.
+
+#+BEGIN_SRC emacs-lisp
+;; Log structured event AND echo it in the echo area only (even below log level)
+(logx-info :cat 'arch.elp :msg "Installed foo" :echo t)
+
+;; Log detailed text, show concise text in the echo area
+(logx-warn :cat 'arch.elp :msg "Fallback archive used: gnu" :echo "Fallback used")
+
+;; Transient echo-area-only feedback (no structured log event)
+(logx-echo "Refreshing %d repositories..." count)
+
+;; Automatically echo events meeting `logx-echo-level' and `logx-echo-categories'
+(logx-echo-mode 1)
+#+END_SRC
+
+=logx-echo= ignores empty strings (so clearing the echo area directly still uses
+=(let ((message-log-max nil)) (message nil))=).
+
+For =alert.el= integration, =logx-alert.el= registers two independent styles:
+- =logx= (via =logx-alert-register= / =logx-alert-mode=) routes alerts into =logx=.
+- =echo-area-only= (via =logx-alert-echo-register= / =logx-alert-echo-mode=)
+  displays alerts in the echo area without writing to =*Messages*=.
+
+Recommended mapping when migrating =message= / =display-warning= calls:
+
+| Situation | Call |
+|-----------+------|
+| Failure or error | =logx-error= (add =:echo t= for interactive commands) |
+| Warning, fallback, deprecation | =logx-warn= (add =:echo t= for interactive commands) |
+| Notable non-error outcome (e.g. skipped) | =logx-notice= |
+| Important operational completion | =logx-info= (add =:echo t= for user-initiated feedback) |
+| Background or polling diagnostics | =logx-debug= |
+| Transient interactive progress or hints | =logx-echo= |
+
+Notes:
+- =message= returns the formatted string, whereas =logx-*= returns the event
+  plist or =nil=. Preserve the formatted string when a caller uses the return
+  value.
+- Prefer dot-separated hierarchical category symbols (for example
+  ='pkg.subsystem=, such as ='arch.elp= or ='service.auth=) so category
+  filtering stays consistent across packages.
 
 ** Pluggable Output Backends
 :PROPERTIES:

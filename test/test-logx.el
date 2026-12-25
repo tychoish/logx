@@ -818,5 +818,17 @@
         (logx-echo-mode -1)))
     (should-not (assq 'echo logx--active-subscribers))))
 
+(ert-deftest test-logx-emit-event-disables-vc-during-find-function ()
+  "Verify `logx--emit-event' binds `vc-handled-backends' to nil for lookup."
+  (let ((observed 'unset)
+        (vc-handled-backends '(Git))
+        (logx-async-mode nil))
+    (cl-letf (((symbol-function 'find-function-noselect)
+               (lambda (&rest _)
+                 (setq observed vc-handled-backends)
+                 nil)))
+      (logx--emit-event 'info 'test "hello" '(:fn logx--emit-event) nil))
+    (should (null observed))))
+
 (provide 'test-logx)
 ;;; test-logx.el ends here
