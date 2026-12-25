@@ -392,13 +392,9 @@
       (should (string-match-p ">=warn" commentary))
       (should (string-match-p "cat:sys" commentary)))))
 
-(ert-deftest test-logx-view-menu-transient-and-bindings ()
-  "Verify `logx-view-menu' is defined with unique keys and keymap bindings."
-  (should (get 'logx-view-menu 'transient--layout))
-  (should (eq (lookup-key logx-view-mode-map (kbd "?")) #'logx-view-menu))
-  (should (eq (lookup-key logx-view-mode-map (kbd "m")) #'logx-view-menu))
-  (should (eq (lookup-key logx-view-mode-map (kbd "v")) #'logx-view-cycle-format))
-  (let ((queue (list (get 'logx-view-menu 'transient--layout)))
+(defun test-logx-view--transient-keys (prefix)
+  "Return all suffix key strings defined in transient PREFIX."
+  (let ((queue (list (get prefix 'transient--layout)))
         (keys nil))
     (while queue
       (let ((node (pop queue)))
@@ -410,7 +406,33 @@
             (push k keys)))
          ((consp node)
           (setq queue (append node queue))))))
-    (should (= (length keys) (length (delete-dups (copy-sequence keys)))))))
+    keys))
+
+(defun test-logx-view--check-transient-keys (keys)
+  "Assert KEYS are unique, prefix-free, and contain no uppercase letters."
+  (should (= (length keys) (length (delete-dups (copy-sequence keys)))))
+  (dolist (k keys)
+    (unless (equal k "TAB")
+      (let ((case-fold-search nil))
+        (should-not (string-match-p "[A-Z]" k))))
+    (dolist (other keys)
+      (unless (equal k other)
+        (should-not (string-prefix-p (concat k " ") other))))))
+
+(ert-deftest test-logx-view-menu-transient-and-bindings ()
+  "Verify `logx-view-menu' is defined with unique, lowercase keys."
+  (should (get 'logx-view-menu 'transient--layout))
+  (should (eq (lookup-key logx-view-mode-map (kbd "?")) #'logx-view-menu))
+  (should (eq (lookup-key logx-view-mode-map (kbd "m")) #'logx-view-menu))
+  (should (eq (lookup-key logx-view-mode-map (kbd "v")) #'logx-view-cycle-format))
+  (test-logx-view--check-transient-keys
+   (test-logx-view--transient-keys 'logx-view-menu)))
+
+(ert-deftest test-logx-view-expansion-menu-lowercase-keys ()
+  "Verify `jsonl-view-expansion-menu' uses unique, lowercase keys."
+  (should (get 'jsonl-view-expansion-menu 'transient--layout))
+  (test-logx-view--check-transient-keys
+   (test-logx-view--transient-keys 'jsonl-view-expansion-menu)))
 
 (ert-deftest test-logx-view-structured-payload-renders-json ()
   "Verify structured `:data' payloads expand and render inline as JSON."

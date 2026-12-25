@@ -1009,23 +1009,23 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
                           (logx-view--counts-summary)))
    ["Format"
     ("s" "Structured columns"      logx-view-set-format-structured)
-    ("j" "Colorized JSONL"         logx-view-set-format-jsonl)
-    ("J" "Pretty JSON (multiline)" logx-view-set-format-pretty-json)
+    ("j j" "Colorized JSONL"       logx-view-set-format-jsonl)
+    ("j p" "Pretty JSON (multiline)" logx-view-set-format-pretty-json)
     ("k" "Compact single-line"     logx-view-set-format-compact)
     ("t" "Cycle timestamp"         logx-view-cycle-timestamp-mode)]
    ["Fields & Payloads"
     ("d" "Toggle data attributes"  logx-view-toggle-data)
     ("o" "Toggle source links"     logx-view-toggle-source)
-    ("e" "Payload expansion..."    jsonl-view-expansion-menu)
-    ("E" "Cycle expansion style"   jsonl-view-cycle-expansion-style)
+    ("e e" "Payload expansion..."  jsonl-view-expansion-menu)
+    ("e c" "Cycle expansion style" jsonl-view-cycle-expansion-style)
     ("TAB" "Toggle disclosure"     jsonl-view-toggle-disclosure)]
    ["Filter & Stream"
     ("l" "Minimum level"           logx-view-filter-level)
-    ("c" "Category regex"          logx-view-filter-category)
+    ("c c" "Category regex"        logx-view-filter-category)
     ("/" "Record JSON regex"       jsonl-view-filter)
-    ("C" "Clear filters"           logx-view-clear-filters)
-    ("F" "Toggle follow"           jsonl-view-toggle-follow)
-    ("B" "Fork filtered buffer"    logx-fork-filtered-buffer)]
+    ("c x" "Clear filters"         logx-view-clear-filters)
+    ("f" "Toggle follow"           jsonl-view-toggle-follow)
+    ("b" "Fork filtered buffer"    logx-fork-filtered-buffer)]
    ["Inspect & Actions"
     ("i" "Toggle info pane"        jsonl-view-toggle-info)
     ("w" "Copy JSON"               jsonl-view-copy-as-json)

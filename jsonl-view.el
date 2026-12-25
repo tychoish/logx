@@ -361,13 +361,13 @@ or `sexp-oneline'."
   "Configure payload disclosure expansion style for current buffer."
   [:description (lambda () (format "Payload Expansion Style (current: %s)" jsonl-view-expansion-style))
    ["Format Options"
-    ("j" "JSON (multi-line pretty)" jsonl-view-set-style-json-multiline)
-    ("J" "JSON (one-line compact)"  jsonl-view-set-style-json-oneline)
-    ("s" "Sexp (multi-line pretty)" jsonl-view-set-style-sexp-multiline)
-    ("S" "Sexp (one-line compact)"  jsonl-view-set-style-sexp-oneline)]
+    ("j m" "JSON (multi-line pretty)" jsonl-view-set-style-json-multiline)
+    ("j o" "JSON (one-line compact)"  jsonl-view-set-style-json-oneline)
+    ("s m" "Sexp (multi-line pretty)" jsonl-view-set-style-sexp-multiline)
+    ("s o" "Sexp (one-line compact)"  jsonl-view-set-style-sexp-oneline)]
    ["Actions"
-    ("c" "Cycle next style"         jsonl-view-cycle-expansion-style)
-    ("q" "Quit"                     transient-quit-one)]])
+    ("c" "Cycle next style"           jsonl-view-cycle-expansion-style)
+    ("q" "Quit"                       transient-quit-one)]])
 
 ;;;###autoload
 (defun jsonl-view-toggle-disclosure ()
