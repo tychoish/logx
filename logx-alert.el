@@ -21,6 +21,16 @@
 (defvar alert-styles)
 (declare-function alert-define-style "alert" (name &rest args))
 
+(defun logx-alert--format-message (info)
+  "Format alert INFO plist into a single display message string."
+  (let ((title (plist-get info :title))
+        (msg (plist-get info :message)))
+    (cond
+     ((and title msg) (format "[%s] %s" title msg))
+     (title (format "[%s]" title))
+     (msg (format "%s" msg))
+     (t "Alert notification"))))
+
 ;;;###autoload
 (defun logx-alert-sink (info)
   "Route `alert' notification INFO plist into `logx' structured logging."
@@ -32,29 +42,44 @@
                   ('moderate  'warn)
                   ('low       'debug)
                   (_          'info)))
-         (cat (or (plist-get info :category) 'alert))
-         (title (plist-get info :title))
-         (msg (plist-get info :message))
-         (combined-msg (cond
-                        ((and title msg) (format "[%s] %s" title msg))
-                        (title (format "[%s]" title))
-                        (msg (format "%s" msg))
-                        (t "Alert notification"))))
-    (logx--emit-event level (intern (format "%s" cat)) combined-msg nil info)))
+         (cat (or (plist-get info :category) 'alert)))
+    (logx--emit-event level
+                      (intern (format "%s" cat))
+                      (logx-alert--format-message info)
+                      nil
+                      info)))
+
+;;;###autoload
+(defun logx-alert-echo-sink (info)
+  "Display `alert' notification INFO plist in the echo area only.
+Does not append to `*Messages*' unless `logx-echo-log-to-messages' is
+non-nil."
+  (logx--echo-display (logx-alert--format-message info)))
+
+;;;###autoload
+(defun logx-alert-echo-remove (_info)
+  "Clear the echo area without writing to `*Messages*'."
+  (let ((message-log-max nil))
+    (message nil)))
 
 ;;;###autoload
 (defun logx-alert-register ()
-  "Register `logx' style with `alert' if alert is loaded."
+  "Register `logx' and `echo-area-only' styles with `alert' if loaded."
   (when (fboundp 'alert-define-style)
     (alert-define-style 'logx
                         :title "Logx Structured Logger"
-                        :notifier #'logx-alert-sink)))
+                        :notifier #'logx-alert-sink)
+    (alert-define-style 'echo-area-only
+                        :title "Echo Area Only (no *Messages*)"
+                        :notifier #'logx-alert-echo-sink
+                        :remover #'logx-alert-echo-remove)))
 
 ;;;###autoload
 (defun logx-alert-deregister ()
-  "Deregister `logx' style from `alert'."
+  "Deregister `logx' and `echo-area-only' styles from `alert'."
   (when (boundp 'alert-styles)
-    (setq alert-styles (assoc-delete-all 'logx alert-styles))))
+    (setq alert-styles (assoc-delete-all 'logx alert-styles))
+    (setq alert-styles (assoc-delete-all 'echo-area-only alert-styles))))
 
 (defun logx-alert--after-load (&rest _)
   "Register `logx' style once `alert' is loaded."

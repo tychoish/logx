@@ -684,5 +684,139 @@
           (should-not received))
       (logx-unregister-subscriber 'time-gate-sub))))
 
+(ert-deftest test-logx-echo-display-and-function ()
+  "Verify echo-area-only display binds `message-log-max' to nil."
+  (let ((captured nil)
+        (logx-echo-enabled t)
+        (logx-echo-log-to-messages nil)
+        (inhibit-message nil)
+        (message-log-max 1000))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (list :text (apply #'format fmt args)
+                             :log-max message-log-max)
+                       captured))))
+      (logx--echo-display "hello echo")
+      (should (= (length captured) 1))
+      (should (equal (plist-get (car captured) :text) "hello echo"))
+      (should-not (plist-get (car captured) :log-max))
+
+      ;; Bare percent without args does not error
+      (logx-echo "100% done")
+      (should (equal (plist-get (car captured) :text) "100% done"))
+
+      ;; Formatting with args
+      (logx-echo "Loaded %d items" 3)
+      (should (equal (plist-get (car captured) :text) "Loaded 3 items"))
+
+      ;; Empty string suppressed
+      (setq captured nil)
+      (logx--echo-display "")
+      (should-not captured)
+
+      ;; logx-echo-log-to-messages preserves message-log-max
+      (let ((logx-echo-log-to-messages t))
+        (logx--echo-display "kept"))
+      (should (equal (plist-get (car captured) :log-max) 1000))
+
+      ;; Disabled / inhibited
+      (setq captured nil)
+      (let ((logx-echo-enabled nil))
+        (logx-echo "nope"))
+      (let ((inhibit-message t))
+        (logx-echo "nope"))
+      (should-not captured))))
+
+(ert-deftest test-logx-macro-echo-option ()
+  "Verify `:echo' logs and displays echo-area-only without double-eval."
+  (let ((events nil)
+        (echoed nil)
+        (eval-count 0)
+        (logx-default-level 'warn)
+        (logx-echo-enabled t)
+        (logx-echo-log-to-messages nil)
+        (inhibit-message nil))
+    (logx-register-subscriber 'echo-macro-sub (lambda (ev) (push ev events)))
+    (unwind-protect
+        (cl-letf (((symbol-function 'message)
+                   (lambda (fmt &rest args)
+                     (push (list :text (apply #'format fmt args)
+                                 :log-max message-log-max)
+                           echoed))))
+          ;; Level info < warn: does NOT log, still echoes interactively
+          (logx-info :cat 'ui
+                     :msg (progn (cl-incf eval-count) "Saved")
+                     :echo t)
+          (should (= eval-count 1))
+          (should-not events)
+          (should (= (length echoed) 1))
+          (should (equal (plist-get (car echoed) :text) "Saved"))
+          (should-not (plist-get (car echoed) :log-max))
+
+          ;; Level warn >= warn: logs AND echoes, evaluates msg once
+          (setq eval-count 0
+                echoed nil)
+          (let ((ret (logx-warn :cat 'ui
+                                :msg (progn (cl-incf eval-count) "Careful")
+                                :echo t)))
+            (should (= eval-count 1))
+            (should (= (length events) 1))
+            (should (equal (plist-get ret :msg) "Careful"))
+            (should-not (plist-member (plist-get ret :data) :echo))
+            (should (= (length echoed) 1))
+            (should (equal (plist-get (car echoed) :text) "Careful")))
+
+          ;; Custom string :echo logs full message and echoes short text
+          (setq events nil
+                echoed nil)
+          (logx-warn :cat 'ui :msg "Detailed failure info" :echo "Failed")
+          (should (= (length events) 1))
+          (should (equal (plist-get (car events) :msg) "Detailed failure info"))
+          (should (= (length echoed) 1))
+          (should (equal (plist-get (car echoed) :text) "Failed"))
+
+          ;; Dynamic nil :echo does not echo
+          (setq events nil
+                echoed nil)
+          (let ((flag nil))
+            (logx-warn :cat 'ui :msg "Quiet warning" :echo flag))
+          (should (= (length events) 1))
+          (should-not echoed))
+      (logx-unregister-subscriber 'echo-macro-sub))))
+
+(ert-deftest test-logx-macro-echo-survives-compile-time-level ()
+  "Verify `:echo t' still echoes when compile-time level suppresses logging."
+  (let ((logx-compile-time-level 'error))
+    (let ((expanded (macroexpand '(logx-info :cat 'ui :msg "hi" :echo t))))
+      (should (string-match-p "logx--echo-display" (format "%S" expanded)))
+      (should-not (string-match-p "logx--emit-event" (format "%S" expanded))))))
+
+(ert-deftest test-logx-echo-mode-filtering-and-dedup ()
+  "Verify `logx-echo-mode' filters by level/category and avoids double-echo."
+  (let ((echoed nil)
+        (logx-default-level 'debug)
+        (logx-echo-enabled t)
+        (logx-echo-level 'warn)
+        (logx-echo-categories '(arch magit-dash))
+        (logx-echo-mode nil)
+        (inhibit-message nil))
+    (cl-letf (((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format fmt args) echoed))))
+      (unwind-protect
+          (progn
+            (logx-echo-mode 1)
+            (logx-info :cat 'arch :msg "ignored info")
+            (logx-warn :cat 'other :msg "ignored category")
+            (logx-warn :cat 'arch :msg "shown warning")
+            (should (equal echoed '("shown warning")))
+
+            ;; Explicit :echo t does not double-echo when logx-echo-mode is on
+            (setq echoed nil)
+            (logx-warn :cat 'arch :msg "once only" :echo t)
+            (should (equal echoed '("once only"))))
+        (logx-echo-mode -1)))
+    (should-not (assq 'echo logx--active-subscribers))))
+
 (provide 'test-logx)
 ;;; test-logx.el ends here

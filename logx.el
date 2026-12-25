@@ -149,6 +149,38 @@ eliminating runtime measurement and allocation overhead.")
   :type '(repeat string)
   :group 'logx)
 
+(defcustom logx-echo-enabled t
+  "When non-nil, display echo-area notifications for `:echo' and `logx-echo-mode'."
+  :type 'boolean
+  :group 'logx)
+
+(defcustom logx-echo-level 'warn
+  "Minimum severity level echoed automatically by `logx-echo-mode'."
+  :type '(choice (const :tag "Debug" debug)
+                 (const :tag "Info" info)
+                 (const :tag "Notice" notice)
+                 (const :tag "Warn" warn)
+                 (const :tag "Error" error)
+                 (const :tag "Critical" critical)
+                 (const :tag "Alert" alert)
+                 (const :tag "Fatal" fatal))
+  :group 'logx)
+
+(defcustom logx-echo-categories nil
+  "Optional list of categories echoed automatically by `logx-echo-mode'.
+When nil, all categories meeting `logx-echo-level' are echoed."
+  :type '(repeat (choice symbol string))
+  :group 'logx)
+
+(defcustom logx-echo-log-to-messages nil
+  "When non-nil, echoed notifications also append to `*Messages*'.
+When nil, `message-log-max' is bound to nil for echo-area-only output."
+  :type 'boolean
+  :group 'logx)
+
+(defvar logx--suppress-echo-subscriber-p nil
+  "Non-nil while emitting an event that handles `:echo' directly.")
+
 (defvar logx-event-hook nil
   "Hook run with one argument (the newly emitted event plist).")
 
@@ -761,6 +793,80 @@ Returns the number of flushed events."
     event))
 
 ;;; ----------------------------------------------------------------------------
+;;; Echo-Area-Only Notification Support
+;;; ----------------------------------------------------------------------------
+
+;;;###autoload
+(defun logx--echo-display (msg)
+  "Display MSG in the echo area without cluttering `*Messages*'.
+Respects `logx-echo-enabled', `inhibit-message', and
+`logx-echo-log-to-messages'."
+  (when (and logx-echo-enabled
+             (not inhibit-message)
+             msg)
+    (let ((text (if (stringp msg)
+                    msg
+                  (format "%s" msg))))
+      (unless (string-empty-p text)
+        (let ((message-log-max (and logx-echo-log-to-messages message-log-max)))
+          (message "%s" text))))))
+
+;;;###autoload
+(defun logx-echo (format-string &rest args)
+  "Display FORMAT-STRING formatted with ARGS in the echo area only.
+Does not append to `*Messages*' unless `logx-echo-log-to-messages' is
+non-nil, and does not record a structured log event."
+  (when (and logx-echo-enabled
+             (not inhibit-message)
+             format-string)
+    (let ((text (if args
+                    (apply #'format format-string args)
+                  (if (stringp format-string)
+                      format-string
+                    (format "%s" format-string)))))
+      (logx--echo-display text))))
+
+(defun logx--echo-category-allowed-p (category)
+  "Return non-nil if CATEGORY is allowed by `logx-echo-categories'."
+  (if (null logx-echo-categories)
+      t
+    (let ((cat-str (cond
+                    ((keywordp category) (substring (symbol-name category) 1))
+                    ((symbolp category) (symbol-name category))
+                    ((stringp category) category)
+                    (t (format "%s" category)))))
+      (seq-some
+       (lambda (entry)
+         (let ((entry-str (cond
+                           ((keywordp entry) (substring (symbol-name entry) 1))
+                           ((symbolp entry) (symbol-name entry))
+                           ((stringp entry) entry)
+                           (t (format "%s" entry)))))
+           (equal cat-str entry-str)))
+       logx-echo-categories))))
+
+(defun logx--echo-subscriber (event)
+  "Display structured EVENT in the echo area when it meets echo policy."
+  (unless logx--suppress-echo-subscriber-p
+    (let ((lvl (plist-get event :lvl))
+          (cat (plist-get event :cat)))
+      (when (and (>= (logx-level-weight lvl)
+                     (logx-level-weight logx-echo-level))
+                 (logx--echo-category-allowed-p cat))
+        (logx--echo-display (plist-get event :msg))))))
+
+;;;###autoload
+(define-minor-mode logx-echo-mode
+  "Global minor mode echoing qualifying logx events without `*Messages*' clutter.
+Events meeting `logx-echo-level' and `logx-echo-categories' are shown in
+the echo area via `logx--echo-display'."
+  :global t
+  :group 'logx
+  (if logx-echo-mode
+      (logx-register-subscriber 'echo #'logx--echo-subscriber)
+    (logx-unregister-subscriber 'echo)))
+
+;;; ----------------------------------------------------------------------------
 ;;; Macro Expansion & Public Logging API
 ;;; ----------------------------------------------------------------------------
 
@@ -777,14 +883,16 @@ and keywords (e.g. :info)."
     (and sym (logx-canonical-level sym))))
 
 (defun logx--parse-macro-args (args)
-  "Extract category, message, source, and remaining key-values from ARGS.
+  "Extract category, message, source, echo flag, and key-values from ARGS.
 Supports :cat, :category, and :domain for category; :msg and :message
-for message; :src, :source, and :caller for source coordinates.
-If a non-keyword argument is encountered before a message keyword,
-it is treated as the positional log message."
+for message; :src, :source, and :caller for source coordinates; :echo
+for echo-area-only notification.  If a non-keyword argument is
+encountered before a message keyword, it is treated as the positional
+log message."
   (let ((cat nil)
         (msg nil)
         (src nil)
+        (echo nil)
         (rest nil))
     (while args
       (let ((key (car args)))
@@ -801,6 +909,9 @@ it is treated as the positional log message."
          ((memq key '(:src :source :caller))
           (setq src (cadr args)
                 args (cddr args)))
+         ((eq key :echo)
+          (setq echo (cadr args)
+                args (cddr args)))
          ((and (null msg) (not (keywordp key)))
           (setq msg key
                 args (cdr args)))
@@ -811,76 +922,118 @@ it is treated as the positional log message."
          (t
           (push key rest)
           (setq args (cdr args))))))
-    (list :cat cat :msg msg :src src :data (nreverse rest))))
+    (list :cat cat :msg msg :src src :echo echo :data (nreverse rest))))
+
+(defun logx--emit-with-echo-form (emit-form msg-sym echo-form)
+  "Wrap EMIT-FORM to also display MSG-SYM or ECHO-FORM in the echo area."
+  (cond
+   ((eq echo-form t)
+    `(prog1 (let ((logx--suppress-echo-subscriber-p t))
+              ,emit-form)
+       (logx--echo-display ,msg-sym)))
+   (echo-form
+    (let ((echo-sym (gensym "echo-")))
+      `(let ((,echo-sym ,echo-form))
+         (prog1 (let ((logx--suppress-echo-subscriber-p (and ,echo-sym t)))
+                  ,emit-form)
+           (when ,echo-sym
+             (logx--echo-display
+              (if (stringp ,echo-sym)
+                  ,echo-sym
+                ,msg-sym)))))))
+   (t emit-form)))
 
 (defun logx--expand-macro (level args macro-sym)
   "Expand logging macro for LEVEL with ARGS and MACRO-SYM.
 When LEVEL is nil, dynamically evaluates `logx-default-event-level' at runtime."
-  (if (and level (logx--zero-cost-p level))
-      nil
-    (let* ((parsed (logx--parse-macro-args args))
-         (cat-form (plist-get parsed :cat))
-         (msg-form (plist-get parsed :msg))
-         (src-form (plist-get parsed :src))
-         (data-forms (plist-get parsed :data))
-         (src (logx--capture-call-site macro-sym)))
-    (cond
-     ;; 1. Static compile-time level (zero-cost path)
-     (level
-      (let ((body-fn
-             (lambda (cat-expr)
-               (if src-form
-                   (let ((src-sym (gensym "src-")))
-                     `(let ((,src-sym (or ,src-form ',src)))
-                        (logx--emit-event ',level
-                                          ,cat-expr
-                                          ,msg-form
-                                          ,src-sym
-                                          (list ,@data-forms))))
-                 `(logx--emit-event ',level
-                                    ,cat-expr
-                                    ,msg-form
-                                    ',src
-                                    (list ,@data-forms))))))
-        (if (and cat-form (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
-            (let ((cat-sym (gensym "cat-")))
-              `(let ((,cat-sym ,cat-form))
-                 (when (logx--level-enabled-p ',level ,cat-sym)
-                   ,(funcall body-fn cat-sym))))
-          `(when (logx--level-enabled-p ',level ,cat-form)
-             ,(funcall body-fn cat-form)))))
+  (let* ((parsed (logx--parse-macro-args args))
+         (echo-form (plist-get parsed :echo)))
+    (if (and level (not echo-form) (logx--zero-cost-p level))
+        nil
+      (let* ((cat-form (plist-get parsed :cat))
+             (msg-form (plist-get parsed :msg))
+             (src-form (plist-get parsed :src))
+             (data-forms (plist-get parsed :data))
+             (src (logx--capture-call-site macro-sym))
+             (msg-sym (and echo-form (gensym "msg-")))
+             (msg-arg (if echo-form msg-sym msg-form)))
+        (cond
+         ;; 1. Static compile-time level (zero-cost path)
+         (level
+          (let* ((zero-cost (and echo-form (logx--zero-cost-p level)))
+                 (emit-fn
+                  (lambda (cat-expr)
+                    (cond
+                     (zero-cost nil)
+                     (src-form
+                      (let ((src-sym (gensym "src-")))
+                        `(let ((,src-sym (or ,src-form ',src)))
+                           (logx--emit-event ',level
+                                             ,cat-expr
+                                             ,msg-arg
+                                             ,src-sym
+                                             (list ,@data-forms)))))
+                     (t
+                      `(logx--emit-event ',level
+                                         ,cat-expr
+                                         ,msg-arg
+                                         ',src
+                                         (list ,@data-forms))))))
+                 (build-form
+                  (lambda (cat-expr)
+                    (let ((gated (if zero-cost
+                                     nil
+                                   `(when (logx--level-enabled-p ',level ,cat-expr)
+                                      ,(funcall emit-fn cat-expr)))))
+                      (if echo-form
+                          `(let ((,msg-sym ,msg-form))
+                             ,(logx--emit-with-echo-form gated msg-sym echo-form))
+                        gated)))))
+            (if (and cat-form
+                     (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
+                (let ((cat-sym (gensym "cat-")))
+                  `(let ((,cat-sym ,cat-form))
+                     ,(funcall build-form cat-sym)))
+              (funcall build-form cat-form))))
 
-     ;; 2. Dynamic runtime default level (hygienic gensym bindings)
-     (t
-      (let* ((lvl-sym (gensym "lvl-"))
-             (body-fn
-              (lambda (cat-expr)
-                (if src-form
-                    (let ((src-sym (gensym "src-")))
-                      `(let ((,src-sym (or ,src-form ',src)))
-                         (logx--emit-event ,lvl-sym
-                                           ,cat-expr
-                                           ,msg-form
-                                           ,src-sym
-                                           (list ,@data-forms))))
-                  `(logx--emit-event ,lvl-sym
-                                     ,cat-expr
-                                     ,msg-form
-                                     ',src
-                                     (list ,@data-forms))))))
-        (if (and cat-form (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
-            (let ((cat-sym (gensym "cat-")))
+         ;; 2. Dynamic runtime default level (hygienic gensym bindings)
+         (t
+          (let* ((lvl-sym (gensym "lvl-"))
+                 (emit-fn
+                  (lambda (cat-expr)
+                    (if src-form
+                        (let ((src-sym (gensym "src-")))
+                          `(let ((,src-sym (or ,src-form ',src)))
+                             (logx--emit-event ,lvl-sym
+                                               ,cat-expr
+                                               ,msg-arg
+                                               ,src-sym
+                                               (list ,@data-forms))))
+                      `(logx--emit-event ,lvl-sym
+                                         ,cat-expr
+                                         ,msg-arg
+                                         ',src
+                                         (list ,@data-forms)))))
+                 (build-form
+                  (lambda (cat-expr)
+                    (let ((gated `(when (logx--level-enabled-p ,lvl-sym ,cat-expr)
+                                    ,(funcall emit-fn cat-expr))))
+                      (if echo-form
+                          `(let ((,msg-sym ,msg-form))
+                             ,(logx--emit-with-echo-form gated msg-sym echo-form))
+                        gated)))))
+            (if (and cat-form
+                     (not (or (symbolp cat-form) (keywordp cat-form) (stringp cat-form))))
+                (let ((cat-sym (gensym "cat-")))
+                  `(let ((,lvl-sym (or (and (boundp 'logx-default-event-level)
+                                            logx-default-event-level)
+                                       'debug))
+                         (,cat-sym ,cat-form))
+                     ,(funcall build-form cat-sym)))
               `(let ((,lvl-sym (or (and (boundp 'logx-default-event-level)
                                         logx-default-event-level)
-                                   'debug))
-                     (,cat-sym ,cat-form))
-                 (when (logx--level-enabled-p ,lvl-sym ,cat-sym)
-                   ,(funcall body-fn cat-sym))))
-          `(let ((,lvl-sym (or (and (boundp 'logx-default-event-level)
-                                    logx-default-event-level)
-                               'debug)))
-             (when (logx--level-enabled-p ,lvl-sym ,cat-form)
-               ,(funcall body-fn cat-form))))))))))
+                                   'debug)))
+                 ,(funcall build-form cat-form))))))))))
 
 ;;;###autoload
 (defmacro logx (&rest args)
