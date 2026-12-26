@@ -10,6 +10,12 @@
 (require 'jsonl-view)
 (require 'logx-view)
 
+(ert-deftest test-logx-view-render-dotted-notices ()
+  (should (stringp
+           (logx-view-render-record
+            '(:lvl warn :cat mailx.review :msg "Missing sent query"
+              :notices (("no sent query" . "mailx-sent-query is unset")))))))
+
 (ert-deftest test-logx-view-project-record ()
   "Verify record projection and field canonicalization."
   (let* ((raw '(:timestamp "2026-11-14T12:00:00Z"

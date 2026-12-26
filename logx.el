@@ -338,6 +338,9 @@ and guards against circular references via SEEN."
           (vconcat (mapcar (lambda (elem)
                              (logx--sanitize-value elem (1+ d) md new-seen))
                            val)))))
+     ((and (consp val) (not (proper-list-p val)) (not (memq val seen)))
+      (vector (logx--sanitize-value (car val) (1+ d) md (cons val seen))
+              (logx--sanitize-value (cdr val) (1+ d) md (cons val seen))))
      ((consp val)
       (if (memq val seen)
           "[Circular Reference]"
