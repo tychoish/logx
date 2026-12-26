@@ -31,6 +31,7 @@ zero external package dependencies.
   - =jsonl-view.el=: Generic, high-performance line-oriented JSON viewer with inline expandable disclosure widgets and full-record detail buffer (=*jsonl-info*=). Contains zero log concepts.
   - =logx-view.el=: Specialized log viewer layered on =jsonl-view-mode=. Provides semantic faces (inheriting cleanly from standard faces without hardcoded hex colors), interactive level/category filtering, timestamp display cycling, and live throttled streaming.
   - =logx-alert.el=: Optional integration sink routing =alert.el= notifications into =logx=.
+  - =logx-test.el=: ERT helpers for hermetically capturing and filtering =logx= events.
 - *Extended Severity Scale*: Full 8-level hierarchy (=debug=, =info=, =notice=, =warn=, =error=, =critical=, =alert=, =fatal=).
 - *Cycle-Safe Object Sanitizer*: Defends against self-referential or cyclic Elisp data structures during serialization.
 
@@ -370,6 +371,9 @@ Key benchmark highlights on GNU Emacs 31.1:
 | [[#logx-view-schema-mappings][~logx-view-schema-mappings~]] | Custom | Alist mapping standard semantic keys to candidate JSON property names |
 | [[#logx-alert-sink][~logx-alert-sink~]] | Function | Route alert notification info plist into logx structured logging |
 | [[#logx-alert-register][~logx-alert-register~]] | Function | Register logx style with alert if alert is loaded |
+| ~with-logx-captured-events~ | Macro | Hermetically capture emitted logx events in chronological order |
+| ~logx-test-events-matching~ | Function | Filter captured event plists by level, min-level, category, and message regexp |
+| ~logx-test-messages~ | Function | Return `:msg' strings from events matching filter arguments |
 
 #+BEGIN_COMMENT
 Generated from docstrings across all .el files in logx.
@@ -751,10 +755,34 @@ Register ‘logx’ style with ‘alert’ if alert is loaded.
 :CUSTOM_ID: development
 :END:
 
+** Testing Helpers
+:PROPERTIES:
+:CUSTOM_ID: testing-helpers
+:END:
+
+Require =logx-test= in ERT test suites to capture emitted events without
+touching global =logx= ring buffers, backends, subscribers, or hooks:
+
+#+BEGIN_SRC emacs-lisp
+(require 'logx-test)
+
+(with-logx-captured-events (events :min-level 'info :category 'auth)
+  (logx-debug "ignored" :cat 'auth)
+  (logx-info "login ok" :cat 'auth)
+  (should (equal (logx-test-messages events :level 'info :msg "login")
+                 '("login ok"))))
+#+END_SRC
+
+=SPEC= is either a bare symbol =VAR= or =(VAR &key min-level category (suppress-echo t))=.
+=:min-level= binds =logx-default-level= only when supplied, and =:suppress-echo=
+defaults to =t=. Use =logx-test-events-matching= to filter by =:level=,
+=:min-level=, =:cat= (symbol, keyword, or string), and =:msg= regexp, or
+=logx-test-messages= to return the matching =:msg= strings.
+
 Run the ERT test suite locally:
 
 #+BEGIN_SRC bash
-emacs -batch -L . -l test/test-logx.el -l test/test-jsonl-view.el -l test/test-logx-alert.el -l test/test-logx-view.el -f ert-run-tests-batch-and-exit
+emacs -batch -L . -l test/test-logx.el -l test/test-jsonl-view.el -l test/test-logx-alert.el -l test/test-logx-view.el -l test/test-logx-test.el -f ert-run-tests-batch-and-exit
 #+END_SRC
 
 Run comparative performance benchmarks:
