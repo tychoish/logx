@@ -360,24 +360,85 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
        (t
         (forward-char 1))))))
 
+(defun logx-view--serialize-value (value)
+  "Sanitize VALUE and return (SANITIZED . JSON-OR-FALLBACK)."
+  (let ((sanitized (logx--sanitize-value value)))
+    (cons sanitized
+          (condition-case nil
+              (json-serialize sanitized)
+            (error (format "%S" sanitized))))))
+
+(defun logx-view--insert-disclosure (label value help-echo)
+  "Insert disclosure button with LABEL, payload VALUE, and HELP-ECHO."
+  (insert-text-button label
+                      'action #'jsonl-view--toggle-disclosure-action
+                      'jsonl-value value
+                      'jsonl-expanded nil
+                      'face 'jsonl-view-disclosure-button
+                      'help-echo help-echo
+                      'follow-link t))
+
+(defun logx-view--format-scalar-value (value)
+  "Format scalar VALUE preserving string, boolean, and number distinctions."
+  (cond
+   ((stringp value) value)
+   ((eq value t) "true")
+   ((eq value :false) "false")
+   ((numberp value) (number-to-string value))
+   (t (cdr (logx-view--serialize-value value)))))
+
+(defun logx-view--insert-data-value (value)
+  "Insert formatted structured `:data' VALUE at point."
+  (if (or (consp value) (hash-table-p value) (vectorp value))
+      (let* ((serialized (logx-view--serialize-value value))
+             (sanitized (car serialized))
+             (json-str (cdr serialized)))
+        (if (and (vectorp value) (<= (length json-str) jsonl-view-truncate-length))
+            (insert (propertize json-str 'face 'font-lock-constant-face))
+          (logx-view--insert-disclosure
+           "▶" sanitized "mouse-1, RET: expand JSON payload")))
+    (let ((v-str (logx-view--format-scalar-value value))
+          (face (if (or (numberp value) (memq value '(t :false)))
+                    'font-lock-constant-face
+                  'font-lock-string-face)))
+      (if (> (length v-str) jsonl-view-truncate-length)
+          (progn
+            (insert (propertize (substring v-str 0 jsonl-view-truncate-length)
+                                'face 'font-lock-string-face)
+                    " ")
+            (logx-view--insert-disclosure
+             "…" v-str "mouse-1, RET: expand full text"))
+        (insert (propertize v-str 'face face))))))
+
+(defun logx-view--format-source-label (src)
+  "Format call-site SRC plist using explicit file/line/fn precedence."
+  (let ((file (or (plist-get src :file)
+                  (and (plist-get src :path)
+                       (file-name-nondirectory (plist-get src :path)))))
+        (line (plist-get src :line))
+        (fn (plist-get src :fn)))
+    (cond
+     ((and file line (numberp line) (> line 0)) (format "%s:%s" file line))
+     ((and file fn) (format "%s:%s" file fn))
+     (file file)
+     (fn (format "%s" fn))
+     (t "[src]"))))
+
 (defun logx-view--render-json (raw-record lvl pretty)
   "Insert RAW-RECORD serialized as colorized JSON (pretty if PRETTY) for LVL."
-  (let ((serialized (condition-case nil
-                        (json-serialize (logx--sanitize-value raw-record))
-                      (error (format "%S" raw-record)))))
-    (insert serialized)
-    (when pretty
-      (json-pretty-print (point-min) (point-max)))
-    (logx-view--colorize-json-buffer lvl)
-    (goto-char (point-max))
-    (unless (bolp)
-      (insert "\n"))
-    (when pretty
-      (save-excursion
-        (goto-char (point-min))
-        (forward-line 1)
-        (when (< (point) (point-max))
-          (put-text-property (point) (point-max) 'logx-continuation t))))))
+  (insert (cdr (logx-view--serialize-value raw-record)))
+  (when pretty
+    (json-pretty-print (point-min) (point-max)))
+  (logx-view--colorize-json-buffer lvl)
+  (goto-char (point-max))
+  (unless (bolp)
+    (insert "\n"))
+  (when pretty
+    (save-excursion
+      (goto-char (point-min))
+      (forward-line 1)
+      (when (< (point) (point-max))
+        (put-text-property (point) (point-max) 'logx-continuation t)))))
 
 (defun logx-view--insert-structured (proj prev-ts compact)
   "Insert PROJ into current buffer using PREV-TS in structured or COMPACT form."
@@ -396,67 +457,21 @@ Returns a plist (:ts TS :lvl LVL :cat CAT :msg MSG :src SRC :data DATA)."
     (when (and logx-view-show-data (not compact))
       (let ((tail data))
         (while tail
-          (let* ((k (car tail))
-                 (v (cadr tail)))
+          (let ((k (car tail))
+                (v (cadr tail)))
             (unless (or (null v) (eq v :null))
               (let ((k-name (if (keywordp k) (substring (symbol-name k) 1) (format "%s" k))))
                 (insert "  " (propertize (format "%s:" k-name) 'face 'logx-view-key) " ")
-                (if (or (consp v) (hash-table-p v) (vectorp v))
-                    (let* ((sanitized (logx--sanitize-value v))
-                           (json-str (condition-case nil
-                                         (json-serialize sanitized)
-                                       (error (format "%S" sanitized)))))
-                      (if (and (vectorp v) (<= (length json-str) jsonl-view-truncate-length))
-                          (insert (propertize json-str 'face 'font-lock-constant-face))
-                        (insert-text-button "▶"
-                                            'action #'jsonl-view--toggle-disclosure-action
-                                            'jsonl-value sanitized
-                                            'jsonl-expanded nil
-                                            'face 'jsonl-view-disclosure-button
-                                            'help-echo "mouse-1, RET: expand JSON payload"
-                                            'follow-link t)))
-                  (let ((v-str (cond
-                                ((stringp v) v)
-                                ((eq v t) "true")
-                                ((eq v :false) "false")
-                                ((numberp v) (number-to-string v))
-                                (t (condition-case nil
-                                       (json-serialize (logx--sanitize-value v))
-                                     (error (format "%s" v)))))))
-                    (if (> (length v-str) jsonl-view-truncate-length)
-                        (progn
-                          (insert (propertize (substring v-str 0 jsonl-view-truncate-length)
-                                              'face 'font-lock-string-face))
-                          (insert " ")
-                          (insert-text-button "…"
-                                              'action #'jsonl-view--toggle-disclosure-action
-                                              'jsonl-value v-str
-                                              'jsonl-expanded nil
-                                              'face 'jsonl-view-disclosure-button
-                                              'help-echo "mouse-1, RET: expand full text"
-                                              'follow-link t))
-                      (insert (propertize v-str 'face (if (or (numberp v) (memq v '(t :false)))
-                                                          'font-lock-constant-face
-                                                        'font-lock-string-face)))))))))
+                (logx-view--insert-data-value v))))
           (setq tail (cddr tail)))))
     (when (and logx-view-show-source src)
-      (let* ((file (or (plist-get src :file)
-                       (and (plist-get src :path) (file-name-nondirectory (plist-get src :path)))))
-             (line (plist-get src :line))
-             (fn (plist-get src :fn))
-             (label (cond
-                     ((and file line (numberp line) (> line 0)) (format "%s:%s" file line))
-                     ((and file fn) (format "%s:%s" file fn))
-                     (file file)
-                     (fn (format "%s" fn))
-                     (t "[src]"))))
-        (insert "   ")
-        (insert-text-button label
-                            'action #'logx-view--source-jump-action
-                            'logx-source src
-                            'face 'logx-view-source-link
-                            'help-echo "mouse-1, RET: visit source"
-                            'follow-link t)))
+      (insert "   ")
+      (insert-text-button (logx-view--format-source-label src)
+                          'action #'logx-view--source-jump-action
+                          'logx-source src
+                          'face 'logx-view-source-link
+                          'help-echo "mouse-1, RET: visit source"
+                          'follow-link t))
     (insert "\n")))
 
 ;;;###autoload

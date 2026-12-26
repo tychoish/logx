@@ -508,5 +508,45 @@
             (jsonl-view--toggle-disclosure-action (next-button (point)))
             (should (equal (buffer-string) collapsed))))))))
 
+(ert-deftest test-logx-view-characterize-values-and-source-precedence ()
+  "Characterize scalars, objects, fallback serialization, and source labels."
+  (with-temp-buffer
+    (logx-view-mode)
+    (let ((inhibit-read-only t)
+          (jsonl-view-truncate-length 12)
+          (buf (generate-new-buffer " *logx-unsupported*")))
+      (unwind-protect
+          (progn
+            (insert (logx-view-render-record
+                     (list :seq 1 :ts 100.0 :lvl 'info :cat 'app :msg "scalars"
+                           :flag-t t :flag-f :false :num 42 :sym 'foo
+                           :short [1 2] :raw buf)))
+            (let ((text (buffer-string)))
+              (should (string-match-p "flag-t: true" text))
+              (should (string-match-p "flag-f: false" text))
+              (should (string-match-p "num: 42" text))
+              (should (string-match-p "sym: \"foo\"" text))
+              (should (string-match-p "short: \\[1,2\\]" text))
+              (should (string-match-p "raw: \"#<buffer" text))))
+        (kill-buffer buf))))
+  ;; Source label precedence: file:line > file:fn > file > fn > [src].
+  (let ((cases '(((:file "a.el" :line 7 :fn foo) . "a.el:7")
+                 ((:file "a.el" :fn foo) . "a.el:foo")
+                 ((:file "a.el") . "a.el")
+                 ((:fn foo) . "foo")
+                 ((:path "/tmp/b.el") . "b.el")
+                 ((:line 0) . "[src]"))))
+    (seq-do (lambda (pair)
+              (with-temp-buffer
+                (logx-view-mode)
+                (let ((inhibit-read-only t))
+                  (insert (logx-view-render-record
+                           (list :seq 1 :ts 100.0 :lvl 'info :cat 'app
+                                 :msg "m" :src (car pair))))
+                  (should (string-match-p
+                           (regexp-quote (cdr pair))
+                           (buffer-string))))))
+            cases)))
+
 (provide 'test-logx-view)
 ;;; test-logx-view.el ends here
