@@ -1033,6 +1033,7 @@ Creates *logs:NAME* containing events matching FILTER-PRED."
     ("o" "Toggle source links"     logx-view-toggle-source)
     ("e e" "Payload expansion..."  jsonl-view-expansion-menu)
     ("e c" "Cycle expansion style" jsonl-view-cycle-expansion-style)
+    ("e s" "Select expansion style" jsonl-view-set-expansion-style)
     ("TAB" "Toggle disclosure"     jsonl-view-toggle-disclosure)]
    ["Filter & Stream"
     ("l" "Minimum level"           logx-view-filter-level)

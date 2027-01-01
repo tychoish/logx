@@ -3,7 +3,7 @@
 ;; Author: sam kleinman <sam@tychoish.com>
 ;; Maintainer: sam kleinman <sam@tychoish.com>
 ;; Version: 0.2.0
-;; Package-Requires: ((emacs "29.1"))
+;; Package-Requires: ((emacs "29.1") (annotated-completing-read "0.1"))
 ;; Keywords: tools, convenience, files
 ;; URL: https://github.com/tychoish/logx
 
@@ -32,6 +32,7 @@
 (require 'button)
 (require 'transient)
 (require 'pp)
+(require 'annotated-completing-read)
 
 (defgroup jsonl-view nil
   "General-purpose line-oriented JSON viewer."
@@ -270,9 +271,19 @@ or `sexp-oneline'."
         (goto-char (line-end-position))
         (let* ((formatted (jsonl-view--format-expansion full-val jsonl-view-expansion-style))
                (indented (jsonl-view--indent-expansion-text formatted 4)))
-          (insert (propertize (format "\n%s" indented)
-                              'jsonl-expansion t
-                              'face 'font-lock-doc-face)))))))
+          (let ((start (point)))
+            (insert (propertize (format "\n%s" indented)
+                                'jsonl-expansion t))
+            (let ((style jsonl-view-expansion-style))
+            (let ((fontified (with-temp-buffer
+                               (insert indented)
+                               (if (memq style '(sexp-multiline sexp-oneline))
+                                   (emacs-lisp-mode)
+                                 (js-mode))
+                               (font-lock-ensure)
+                               (buffer-string))))
+              (delete-region (1+ start) (point))
+              (insert (propertize fontified 'jsonl-expansion t))))))))))
 
 (defun jsonl-view--current-line-disclosure-button ()
   "Return disclosure button on current line, or nil."
@@ -349,9 +360,12 @@ or `sexp-oneline'."
 (defun jsonl-view-set-expansion-style (style)
   "Select payload expansion STYLE from the 4 available options."
   (interactive
-   (list (intern (completing-read "Expansion style: "
-                                  '("json-multiline" "json-oneline" "sexp-multiline" "sexp-oneline")
-                                  nil t nil nil "json-multiline"))))
+   (list (intern (annotated-completing-read
+                  '(("json-multiline" . "Pretty JSON")
+                    ("json-oneline" . "Compact JSON")
+                    ("sexp-multiline" . "Pretty S-expression")
+                    ("sexp-oneline" . "Compact S-expression"))
+                  :prompt "Expansion style: "))))
   (setq-local jsonl-view-expansion-style style)
   (jsonl-view--reexpand-current)
   (message "Payload expansion style: %s" style))
@@ -470,13 +484,11 @@ or `sexp-oneline'."
         (if record
             (let ((formatted (condition-case nil
                                  (json-serialize record)
-                               (error (format "%S" record)))))
+                               (error (json-serialize (format "%S" record))))))
               (insert formatted "\n")
-              (ignore-errors
-                (if (fboundp 'json-ts-mode)
-                    (json-ts-mode)
-                  (when (fboundp 'json-mode) (json-mode))))
-              (ignore-errors (json-pretty-print-buffer)))
+              (js-mode)
+              (json-pretty-print-buffer)
+              (font-lock-ensure))
           (insert "No JSON record under point.\n"))
         (goto-char (point-min))))))
 

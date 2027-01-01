@@ -167,5 +167,33 @@
     (jsonl-view-cycle-expansion-style)
     (should (eq jsonl-view-expansion-style 'json-multiline))))
 
+(ert-deftest test-jsonl-view-info-pretty-and-colored ()
+  "The inspector formats and fontifies JSON independently of tree-sitter."
+  (unwind-protect
+      (progn
+        (jsonl-view--update-info-buffer '(:name "example" :count 3))
+        (with-current-buffer jsonl-view-info-buffer-name
+          (goto-char (point-min))
+          (should (> (count-lines (point-min) (point-max)) 1))
+          (should (search-forward "example" nil t))
+          (should (get-text-property (1- (point)) 'face))))
+    (when-let ((buffer (get-buffer jsonl-view-info-buffer-name)))
+      (kill-buffer buffer))))
+
+(ert-deftest test-jsonl-view-expansion-fontification ()
+  "Both JSON and Lisp payload expansions retain syntax faces."
+  (dolist (style '(json-multiline sexp-multiline))
+    (with-temp-buffer
+      (jsonl-view-mode)
+      (setq-local jsonl-view-expansion-style style)
+      (let ((inhibit-read-only t))
+        (insert (jsonl-view-default-formatter '(:data (:name "example")))))
+      (goto-char (point-min))
+      (jsonl-view-toggle-disclosure)
+      (forward-line 1)
+      (should (get-text-property (point) 'jsonl-expansion))
+      (should (search-forward "example" nil t))
+      (should (get-text-property (1- (point)) 'face)))))
+
 (provide 'test-jsonl-view)
 ;;; test-jsonl-view.el ends here
